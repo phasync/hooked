@@ -8,9 +8,32 @@
  */
 
 return [
+    // Tranche 1: time
     'sleep' => 'phasync\hooked\sleep',
     'usleep' => 'phasync\hooked\usleep',
     'time_nanosleep' => 'phasync\hooked\time_nanosleep',
     'time_sleep_until' => 'phasync\hooked\time_sleep_until',
+
+    // Tranche 1: streams
+    'fread' => 'phasync\hooked\fread',
+    'fwrite' => 'phasync\hooked\fwrite',
+    'fputs' => 'phasync\hooked\fputs',
+    'fgets' => 'phasync\hooked\fgets',
+    'fgetc' => 'phasync\hooked\fgetc',
+    'fgetcsv' => 'phasync\hooked\fgetcsv',
+    'stream_get_contents' => 'phasync\hooked\stream_get_contents',
+    'stream_get_line' => 'phasync\hooked\stream_get_line',
+    'fpassthru' => 'phasync\hooked\fpassthru',
+    'stream_copy_to_stream' => 'phasync\hooked\stream_copy_to_stream',
+    'stream_select' => 'phasync\hooked\stream_select',
+    'stream_socket_client' => 'phasync\hooked\stream_socket_client',
+    'fsockopen' => 'phasync\hooked\fsockopen',
+    'stream_socket_accept' => 'phasync\hooked\stream_socket_accept',
     'flock' => 'phasync\hooked\flock',
+
+    // Tranche 2: processes
+    'popen' => 'phasync\hooked\popen',
+    'pclose' => 'phasync\hooked\pclose',
+    'proc_open' => 'phasync\hooked\proc_open',
+    'proc_close' => 'phasync\hooked\proc_close',
 ];
