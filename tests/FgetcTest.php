@@ -115,3 +115,24 @@ test('inside a coroutine, leaves the stream in blocking mode afterwards', functi
         expect(\stream_get_meta_data($a)['blocked'])->toBeTrue();
     });
 });
+
+test('inside a coroutine, a configured timeout is honoured and matches the native function exactly', function () {
+    [$nativeStream, $nativeStreamPeer] = fgetc_pair();
+    \stream_set_timeout($nativeStream, 0, 100_000);
+    $nativeResult = \fgetc($nativeStream);
+    $nativeTimedOut = \stream_get_meta_data($nativeStream)['timed_out'];
+
+    $hookedResult = null;
+    $hookedTimedOut = null;
+    phasync::run(function () use (&$hookedResult, &$hookedTimedOut) {
+        [$a, $aPeer] = fgetc_pair();
+        \phasync\hooked\stream_set_timeout($a, 0, 100_000);
+        $hookedResult = hooked_fgetc($a);
+        $hookedTimedOut = \stream_get_meta_data($a)['timed_out'];
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedResult)->toBe(false);
+    expect($hookedTimedOut)->toBe($nativeTimedOut);
+    expect($hookedTimedOut)->toBeTrue();
+});

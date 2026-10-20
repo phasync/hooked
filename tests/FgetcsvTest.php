@@ -135,3 +135,94 @@ test('inside a coroutine, leaves the stream in blocking mode afterwards', functi
         expect(\stream_get_meta_data($a)['blocked'])->toBeTrue();
     });
 });
+
+test('a record split across several socket writes, with no quoted newline, matches the native function', function () {
+    $m = \fopen('php://memory', 'r+');
+    \fwrite($m, "hello,world,1\n");
+    \rewind($m);
+    $nativeResult = \fgetcsv($m, null, ',', '"', '\\');
+
+    $hookedResult = null;
+    phasync::run(function () use (&$hookedResult) {
+        [$a, $b] = fgetcsv_pair();
+        phasync::go(function () use ($b) {
+            phasync::sleep(0.02);
+            \fwrite($b, 'hello,wor');
+            phasync::sleep(0.02);
+            \fwrite($b, "ld,1\n");
+        });
+        $hookedResult = hooked_fgetcsv($a);
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedResult)->toBe(['hello', 'world', '1']);
+});
+
+test('a quoted field spanning more than one line is read as one record, matching the native function', function () {
+    $raw = "a,\"multi\nline\nfield\",c\n";
+    $m = \fopen('php://memory', 'r+');
+    \fwrite($m, $raw);
+    \rewind($m);
+    $nativeResult = \fgetcsv($m, null, ',', '"', '\\');
+
+    $hookedResult = null;
+    phasync::run(function () use (&$hookedResult, $raw) {
+        [$a, $b] = fgetcsv_pair();
+        phasync::go(function () use ($b, $raw) {
+            // Split the raw bytes across several delayed writes, deliberately cutting the
+            // writes in the middle of the quoted, multi-line field.
+            $parts = [
+                \substr($raw, 0, 10),  // 'a,"multi\nl'
+                \substr($raw, 10, 6),  // 'ine\nfi'
+                \substr($raw, 16),     // 'eld",c\n'
+            ];
+            foreach ($parts as $part) {
+                phasync::sleep(0.02);
+                \fwrite($b, $part);
+            }
+        });
+        $hookedResult = hooked_fgetcsv($a);
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedResult)->toBe(['a', "multi\nline\nfield", 'c']);
+});
+
+test('a quoted field containing an escaped enclosure does not end the field early', function () {
+    $raw = 'a,"has \\" inside",c' . "\n";
+    $m = \fopen('php://memory', 'r+');
+    \fwrite($m, $raw);
+    \rewind($m);
+    $nativeResult = \fgetcsv($m, null, ',', '"', '\\');
+
+    $hookedResult = null;
+    phasync::run(function () use (&$hookedResult, $raw) {
+        [$a, $b] = fgetcsv_pair();
+        \fwrite($b, $raw);
+        $hookedResult = hooked_fgetcsv($a);
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+});
+
+test('inside a coroutine, a configured timeout is honoured and matches the native function exactly', function () {
+    [$nativeStream, $nativeStreamPeer] = fgetcsv_pair();
+    \fwrite($nativeStreamPeer, 'a,b,incomplete-no-newline');
+    \stream_set_timeout($nativeStream, 0, 150_000);
+    $nativeResult = \fgetcsv($nativeStream, null, ',', '"', '\\');
+    $nativeTimedOut = \stream_get_meta_data($nativeStream)['timed_out'];
+
+    $hookedResult = null;
+    $hookedTimedOut = null;
+    phasync::run(function () use (&$hookedResult, &$hookedTimedOut) {
+        [$a, $aPeer] = fgetcsv_pair();
+        \fwrite($aPeer, 'a,b,incomplete-no-newline');
+        \phasync\hooked\stream_set_timeout($a, 0, 150_000);
+        $hookedResult = hooked_fgetcsv($a);
+        $hookedTimedOut = \stream_get_meta_data($a)['timed_out'];
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedTimedOut)->toBe($nativeTimedOut);
+    expect($hookedTimedOut)->toBeTrue();
+});

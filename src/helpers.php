@@ -39,8 +39,8 @@ function streamNeverBlocks(mixed $stream): bool
 
 /**
  * Runs `$fn` with `$stream` temporarily switched to non-blocking mode, then restores the mode
- * it had before -- also when `$fn` throws (rule 4). Used around the one native call that is made
- * once phasync has confirmed the stream is ready, so that call cannot block.
+ * it had before -- also when `$fn` throws (rule 4). Used around the native calls made once
+ * phasync has confirmed the stream is ready, so those calls cannot block.
  *
  * @template T
  *
@@ -59,23 +59,103 @@ function withNonBlocking(mixed $stream, \Closure $fn): mixed
 }
 
 /**
- * The read-side wrapper every hooked stream-reading function that reads *one value* (fread,
- * fgets, fgetc, fgetcsv, stream_get_line) is built on.
+ * The timeout, in seconds, phasync\hooked's own waits on `$stream` should use, to reproduce what
+ * a native timeout on it would do.
+ *
+ * Current PHP gives no public way to read back a stream's configured `stream_set_timeout()`
+ * value (`stream_get_meta_data()` dropped the `sec`/`usec` keys it once had; the value lives
+ * only in the stream's internal C state -- confirmed empirically and in php-src, including that
+ * not even `ext-sockets`' `socket_get_option(SO_RCVTIMEO)` sees it, since PHP implements the
+ * timeout with its own `poll()`/`select()` in userland rather than the kernel socket option).
+ * So phasync\hooked tracks it independently: {@see \phasync\hooked\stream_set_timeout()} records
+ * what it's given, keyed by {@see \get_resource_id()}, in {@see streamTimeoutTable()}.
+ *
+ * A stream with no entry there (`stream_set_timeout()` was never called on it through this
+ * package) falls back to the `default_socket_timeout` ini setting, which is what PHP itself
+ * applies to every socket stream that never had its timeout set explicitly -- confirmed
+ * empirically true even for a plain `stream_socket_pair()`. PHP reads that ini value once, at
+ * the moment the stream is created; this reads it fresh every time instead, since there is no
+ * way to know a stream's creation time for one this package did not itself open. In practice
+ * this only matters for code that changes `default_socket_timeout` at runtime after opening
+ * streams, which is rare -- see the README's "Deviations" section.
+ */
+function streamTimeout(mixed $stream): float
+{
+    $table = &streamTimeoutTable();
+    $id = \get_resource_id($stream);
+
+    return $table[$id] ?? (float) \ini_get('default_socket_timeout');
+}
+
+/**
+ * The association between a stream's resource id and the timeout
+ * {@see \phasync\hooked\stream_set_timeout()} recorded for it.
+ *
+ * @return array<int, float>
+ */
+function &streamTimeoutTable(): array
+{
+    static $table = [];
+
+    return $table;
+}
+
+/**
+ * One real, briefly-blocking native call on `$stream`, with its timeout forced to a small
+ * non-zero value, run after phasync's own cooperative wait has already used up the stream's
+ * real configured timeout without it becoming ready.
+ *
+ * There is no way to set `stream_get_meta_data()['timed_out']` directly from PHP: it is only
+ * ever set by PHP's own internal `poll()`-with-timeout read/write path, the one a genuine
+ * blocking call that times out goes through. So this engages that same path for real, deliberately
+ * briefly: a *zero* timeout is specially treated by PHP as "don't wait at all" and confirmed
+ * empirically to never set the flag, but a small non-zero one does, immediately, with nothing to
+ * wait for since phasync already confirmed there's nothing ready. Whatever `$nativeCall` returns
+ * from this is exactly what the native function returns for a genuine timeout, since this *is*
+ * a genuine timeout, just a much shorter one than the stream's real configured timeout -- the
+ * cooperative wait beforehand already accounted for that part of the wait, honouring the
+ * timeout that matters without blocking the process for it.
+ *
+ * Deliberately does not restore the stream's own configured timeout afterwards:
+ * `stream_set_timeout()` always resets `timed_out` back to `false` as a side effect of being
+ * called at all (confirmed in php-src), so restoring here would erase the very flag this exists
+ * to set, right before the caller of the hooked function is meant to observe it.
+ * phasync\hooked's own waits never read this native attribute back (they use
+ * {@see streamTimeoutTable()} instead), so this is harmless to this package's own later calls on
+ * the same stream; a native call made directly on it from outside phasync\hooked afterwards is
+ * the one place the forced-tiny value is observable -- see the README's "Deviations" section.
+ *
+ * Must be called with `$stream` already back in blocking mode ({@see withNonBlocking()}'s
+ * `finally` already restores it before returning, by the time a caller reaches this).
+ *
+ * @template T
+ *
+ * @param \Closure():T $nativeCall
+ *
+ * @return T
+ */
+function nativeTimeoutProbe(mixed $stream, \Closure $nativeCall): mixed
+{
+    \stream_set_timeout($stream, 0, 1000);
+
+    return $nativeCall();
+}
+
+/**
+ * The read-side wrapper for the hooked functions that read *one value* in a single native call,
+ * because the native function itself does, even when blocking (`fread()`, `fgetc()` -- confirmed
+ * empirically: a blocking `fread()` given more bytes than have arrived yet returns the short
+ * read instead of waiting for the rest, the same as it would non-blocking). `fgets()`,
+ * `fgetcsv()` and `stream_get_line()` are built on {@see hookedLineRead()} instead, since their
+ * native functions *do* keep reading until a real boundary (a line ending, a complete CSV
+ * record) even when that takes more than one underlying read.
  *
  * Outside a coroutine, on a stream that never blocks (`streamNeverBlocks()`), or with data
  * already sitting in PHP's read buffer (rule 6), `$nativeCall` runs directly -- no wait, no
  * blocking-mode change. Otherwise the stream is switched to non-blocking, phasync::readable()
- * waits for data, `$nativeCall` runs (now unable to block), and the stream is switched back.
- *
- * A caller of `$nativeCall` that needs more than one native read to produce its one value (a
- * line split across two socket reads, say) only sees what had arrived by the time of the wait --
- * see the README's "Deviations" section.
- *
- * Streams created by {@see \stream_set_timeout()} have no public way to report the timeout
- * that was configured (`stream_get_meta_data()` dropped the `sec`/`usec` keys; the value lives
- * only in the stream's internal C state) -- also in the README. The wait here is therefore
- * unbounded: it is the one documented place hooked reads do not reproduce a configured
- * `stream_set_timeout()` deadline.
+ * waits for data (for at most {@see streamTimeout()}), `$nativeCall` runs (now unable to block),
+ * and the stream is switched back. If the wait times out, {@see nativeTimeoutProbe()} reproduces
+ * the native function's own timeout result exactly, including `timed_out`.
  *
  * @template T
  *
@@ -90,35 +170,113 @@ function hookedRead(mixed $stream, \Closure $nativeCall): mixed
         return $nativeCall();
     }
 
-    return withNonBlocking($stream, function () use ($stream, $nativeCall) {
-        \phasync::readable($stream);
+    $timeout = streamTimeout($stream);
+    $timedOut = false;
+    $result = withNonBlocking($stream, function () use ($stream, $nativeCall, $timeout, &$timedOut) {
+        try {
+            \phasync::readable($stream, $timeout);
+        } catch (\phasync\TimeoutException) {
+            $timedOut = true;
+
+            return null;
+        }
 
         return $nativeCall();
     });
+
+    return $timedOut ? nativeTimeoutProbe($stream, $nativeCall) : $result;
 }
 
 /**
- * The write-side counterpart of {@see hookedRead()}, for fwrite/fputs. There is no write-buffer
- * equivalent of rule 6: a write always waits for room when the stream would otherwise block.
+ * The loop {@see \phasync\hooked\fgets()} is built on, and, through it, `fgetcsv()`'s own
+ * per-line reads (a complete CSV record, including a quoted field spanning more than one line,
+ * is assembled in `fgetcsv.php` itself from several calls to `fgets()`).
  *
- * @template T
+ * `stream_get_line()` is *not* built on this: unlike `fgets()`, a non-blocking
+ * `stream_get_line()` that cannot yet satisfy its own ending/length from what is currently
+ * available returns `false` without consuming anything at all (confirmed empirically), where
+ * `fgets()` in the same situation returns whatever partial data there is -- the opposite
+ * assumption this loop's "`false` means EOF" rule relies on. `stream_get_line.php` has its own
+ * loop for that reason -- see its docblock.
  *
- * @param resource     $stream
- * @param \Closure():T $nativeCall
+ * Confirmed empirically this is necessary (not just a nicety): a non-blocking `fgets()` on a
+ * socket that has `"hello world"` available but not yet the rest of the line returns
+ * `"hello world"` with no trailing newline, where a blocking `fgets()` on the same socket waits
+ * for the newline and returns the whole line in one call. Calling the native function again
+ * after more has arrived picks up exactly where the stream position left off (confirmed: the two
+ * partial reads concatenate to the identical string one blocking call would have returned), so
+ * this loops: wait for readability (skipped per rule 6 when PHP's own buffer isn't empty), make
+ * one `$attempt()` call, append it, and stop once `$isComplete()` says the accumulated buffer is
+ * a finished result, EOF is reached, `$attempt()` itself returns `false` (also EOF, once
+ * readability was just confirmed), or `$maxBytes` is reached.
  *
- * @return T
+ * `$maxBytes` is the *total* this call may ever accumulate, already converted to `fgets()`'s own
+ * `$length - 1` convention by the caller (confirmed empirically) -- `$attempt()` is given how many
+ * of those remain on each call, in that same already-converted unit, and must convert back to
+ * whatever its own native function expects.
+ *
+ * phasync's own per-wait timeout ({@see streamTimeout()}) applies fresh to each individual wait
+ * here, not as a shared, decreasing deadline across the whole accumulated read -- confirmed
+ * empirically to match the native function: a configured timeout shorter than the *total* time
+ * spent waiting, but longer than every individual gap between arrivals, does not make a native
+ * blocking `fgets()` time out either.
+ *
+ * Outside a coroutine, or on a stream that never blocks, makes one `$attempt()` call with the
+ * full `$maxBytes` and returns it directly, same as the native function would on its own.
+ *
+ * @param resource                      $stream
+ * @param \Closure(?int):(string|false) $attempt    one native call for the next piece, given
+ *                                                   how many more bytes it may read overall
+ *                                                   (null: no cap)
+ * @param \Closure(string):bool         $isComplete true once the accumulated buffer is itself a
+ *                                                   finished result (found its boundary); always
+ *                                                   false when there is no boundary to look for
  */
-function hookedWrite(mixed $stream, \Closure $nativeCall): mixed
+function hookedLineRead(mixed $stream, ?int $maxBytes, \Closure $attempt, \Closure $isComplete): string|false
 {
     if (!inCoroutine() || streamNeverBlocks($stream)) {
-        return $nativeCall();
+        return $attempt($maxBytes);
     }
 
-    return withNonBlocking($stream, function () use ($stream, $nativeCall) {
-        \phasync::writable($stream);
+    $timeout = streamTimeout($stream);
+    $buffer = '';
+    $timedOut = false;
 
-        return $nativeCall();
+    withNonBlocking($stream, function () use ($stream, $maxBytes, $attempt, $isComplete, $timeout, &$buffer, &$timedOut) {
+        while (null === $maxBytes || \strlen($buffer) < $maxBytes) {
+            if (\feof($stream)) {
+                return;
+            }
+            if (0 === \stream_get_meta_data($stream)['unread_bytes']) {
+                try {
+                    \phasync::readable($stream, $timeout);
+                } catch (\phasync\TimeoutException) {
+                    $timedOut = true;
+
+                    return;
+                }
+            }
+            $remaining = null === $maxBytes ? null : $maxBytes - \strlen($buffer);
+            $chunk = $attempt($remaining);
+            if (false === $chunk) {
+                return;
+            }
+            $buffer .= $chunk;
+            if ($isComplete($buffer)) {
+                return;
+            }
+        }
     });
+
+    if ($timedOut) {
+        $remaining = null === $maxBytes ? null : $maxBytes - \strlen($buffer);
+        $chunk = nativeTimeoutProbe($stream, static fn () => $attempt($remaining));
+        if (\is_string($chunk)) {
+            $buffer .= $chunk;
+        }
+    }
+
+    return '' === $buffer ? false : $buffer;
 }
 
 /**
@@ -134,14 +292,30 @@ function hookedWrite(mixed $stream, \Closure $nativeCall): mixed
  * return early at whatever had arrived so far, never reaching real EOF (confirmed empirically: a
  * non-blocking `stream_get_contents()` on a socket with no more data queued returns what is there
  * and leaves `feof()` false). So this loops the way {@see \phasync\io::file_get_contents()} does:
- * wait for readability only when PHP's own read buffer is empty (rule 6), then one `fread()`
- * chunk that cannot block, repeated until done.
+ * wait for readability only when PHP's own read buffer is empty (rule 6), for at most
+ * {@see streamTimeout()} (fresh for each wait, not a shared deadline, same as everywhere else in
+ * this package -- see {@see hookedLineRead()}'s docblock), then one `fread()` chunk that cannot
+ * block, repeated until done.
+ *
+ * On a timeout, stops and returns what had been read so far (after one more attempt via
+ * {@see nativeTimeoutProbe()}, to pick up anything that arrived in the meantime and to set
+ * `timed_out`) -- confirmed empirically to match `stream_get_contents()`/`fpassthru()`: a
+ * timed-out call to either returns its partial content, not `false`.
+ *
+ * `stream_copy_to_stream()`, built on this for its read side, is the one caller that does *not*
+ * want that: confirmed empirically it returns `false` on a timeout even though the bytes already
+ * read did reach its destination (the same "real side effect, `false` return" shape
+ * {@see hookedWriteLoop()} has) -- `$timedOut`, when given, is set to `true` in that case so
+ * `stream_copy_to_stream.php` can tell the two situations apart and return accordingly; every
+ * other caller ignores it.
  *
  * @param resource              $stream
  * @param \Closure(string):void $onChunk called with each chunk read, in order
  */
-function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk): int
+function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk, ?bool &$timedOut = null): int
 {
+    $timedOut = false;
+
     if (!inCoroutine() || streamNeverBlocks($stream)) {
         $chunk = \stream_get_contents($stream, $maxLength);
         if (false === $chunk || '' === $chunk) {
@@ -152,7 +326,8 @@ function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk): int
         return \strlen($chunk);
     }
 
-    return withNonBlocking($stream, function () use ($stream, $maxLength, $onChunk) {
+    $timeout = streamTimeout($stream);
+    $total = withNonBlocking($stream, function () use ($stream, $maxLength, $onChunk, $timeout, &$timedOut) {
         $total = 0;
         $chunkSize = 65536;
         while (null === $maxLength || $total < $maxLength) {
@@ -160,7 +335,12 @@ function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk): int
                 break;
             }
             if (0 === \stream_get_meta_data($stream)['unread_bytes']) {
-                \phasync::readable($stream);
+                try {
+                    \phasync::readable($stream, $timeout);
+                } catch (\phasync\TimeoutException) {
+                    $timedOut = true;
+                    break;
+                }
             }
             $want = null === $maxLength ? $chunkSize : \min($chunkSize, $maxLength - $total);
             $chunk = \fread($stream, $want);
@@ -173,32 +353,63 @@ function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk): int
 
         return $total;
     });
+
+    if ($timedOut) {
+        $chunk = nativeTimeoutProbe($stream, static fn () => \fread($stream, 65536));
+        if (\is_string($chunk) && '' !== $chunk) {
+            $onChunk($chunk);
+            $total += \strlen($chunk);
+        }
+    }
+
+    return $total;
 }
 
 /**
  * Writes the whole of `$data` to `$stream`, waiting for room whenever a chunk's `fwrite()`
  * accepts less than all of it. Outside a coroutine, or on a stream that never blocks
- * (`streamNeverBlocks()`), writes it all with one native call instead. Used by the write half of
- * `stream_copy_to_stream()`, where a single `fwrite()` of a whole chunk (rule 3) may need several
- * native calls to place all of it, each preceded by its own wait.
+ * (`streamNeverBlocks()`), writes it all with one native call instead.
+ *
+ * Used by `fwrite()`/`fputs()` directly, and by the write half of `stream_copy_to_stream()`,
+ * where a single `fwrite()` of a whole chunk (rule 3) may need several native calls to place
+ * all of it, each preceded by its own wait -- confirmed empirically that a *blocking* `fwrite()`
+ * does the same internally (filling a socket's send buffer, then releasing it from another
+ * process, made a blocking `fwrite()` that originally found no room succeed once room appeared,
+ * rather than returning a short write immediately the way a non-blocking one does).
+ *
+ * phasync's own per-wait timeout ({@see streamTimeout()}) applies fresh to each wait here, same
+ * as {@see hookedLineRead()}'s read-side equivalent.
+ *
+ * On a timeout, returns `false` -- confirmed empirically to match the native function even when
+ * some of `$data` had already been written in earlier iterations of the same call before the
+ * timeout: a blocking `fwrite()` that fails to place everything within its configured timeout
+ * reports the whole call as failed, not a partial count. The bytes already written did reach the
+ * stream; only the *return value* folds that into `false`, matching native.
  *
  * @param resource $stream
  *
- * @return int the number of bytes written, which is `strlen($data)` unless the stream failed
+ * @return int|false the number of bytes written (`strlen($data)` unless the stream failed), or
+ *                    `false` on a timeout
  */
-function hookedWriteLoop(mixed $stream, string $data): int
+function hookedWriteLoop(mixed $stream, string $data): int|false
 {
     if (!inCoroutine() || streamNeverBlocks($stream)) {
-        $written = \fwrite($stream, $data);
-
-        return false === $written ? 0 : $written;
+        return \fwrite($stream, $data);
     }
 
-    return withNonBlocking($stream, function () use ($stream, $data) {
+    $timeout = streamTimeout($stream);
+    $timedOut = false;
+    $total = withNonBlocking($stream, function () use ($stream, $data, $timeout, &$timedOut) {
         $total = 0;
         $length = \strlen($data);
         while ($total < $length) {
-            \phasync::writable($stream);
+            try {
+                \phasync::writable($stream, $timeout);
+            } catch (\phasync\TimeoutException) {
+                $timedOut = true;
+
+                return $total;
+            }
             $written = \fwrite($stream, \substr($data, $total));
             if (false === $written || 0 === $written) {
                 break;
@@ -208,4 +419,16 @@ function hookedWriteLoop(mixed $stream, string $data): int
 
         return $total;
     });
+
+    if ($timedOut) {
+        // The probe's own result is discarded: whatever it writes is a real side effect (the
+        // bytes do go out), but the overall return value matches native's own "false, no matter
+        // how much of $data already went through" timeout behaviour (see this function's
+        // docblock), and still needs the probe for its 'timed_out' side effect.
+        nativeTimeoutProbe($stream, static fn () => \fwrite($stream, \substr($data, $total)));
+
+        return false;
+    }
+
+    return $total;
 }

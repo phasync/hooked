@@ -30,6 +30,8 @@ return [
     'fsockopen' => 'phasync\hooked\fsockopen',
     'stream_socket_accept' => 'phasync\hooked\stream_socket_accept',
     'flock' => 'phasync\hooked\flock',
+    'stream_set_timeout' => 'phasync\hooked\stream_set_timeout',
+    'fclose' => 'phasync\hooked\fclose',
 
     // Tranche 2: processes
     'exec' => 'phasync\hooked\exec',

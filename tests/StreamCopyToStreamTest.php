@@ -145,3 +145,35 @@ test('inside a coroutine, leaves both streams in blocking mode afterwards', func
         expect(\stream_get_meta_data($dest)['blocked'])->toBeTrue();
     });
 });
+
+test('inside a coroutine, a configured timeout on the source is honoured and matches the native function exactly', function () {
+    [$nativeSource, $nativeSourcePeer] = scts_pair();
+    \fwrite($nativeSourcePeer, 'partial-no-eof-yet');
+    \stream_set_timeout($nativeSource, 0, 150_000);
+    $nativeDest = \fopen('php://memory', 'r+');
+    $nativeResult = \stream_copy_to_stream($nativeSource, $nativeDest);
+    $nativeTimedOut = \stream_get_meta_data($nativeSource)['timed_out'];
+    \rewind($nativeDest);
+    $nativeDestContent = \stream_get_contents($nativeDest);
+
+    $hookedResult = null;
+    $hookedTimedOut = null;
+    $hookedDestContent = null;
+    phasync::run(function () use (&$hookedResult, &$hookedTimedOut, &$hookedDestContent) {
+        [$a, $aPeer] = scts_pair();
+        \fwrite($aPeer, 'partial-no-eof-yet');
+        \phasync\hooked\stream_set_timeout($a, 0, 150_000);
+        $dest = \fopen('php://memory', 'r+');
+
+        $hookedResult = hooked_stream_copy_to_stream($a, $dest);
+        $hookedTimedOut = \stream_get_meta_data($a)['timed_out'];
+        \rewind($dest);
+        $hookedDestContent = \stream_get_contents($dest);
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedDestContent)->toBe($nativeDestContent);
+    expect($hookedDestContent)->toBe('partial-no-eof-yet');
+    expect($hookedTimedOut)->toBe($nativeTimedOut);
+    expect($hookedTimedOut)->toBeTrue();
+});

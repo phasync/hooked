@@ -28,8 +28,8 @@ function it replaces. `src/map.php` returns the table phasync-babel reads to do 
    to wait on).
 6. Data already in PHP's stream read buffer (`stream_get_meta_data()['unread_bytes'] > 0`) is
    readable now: no wait for the socket.
-7. A stream's own timeout (`stream_set_timeout()`) is respected where that is possible -- see
-   "Deviations" below for the one case where it is not.
+7. A stream's own timeout (`stream_set_timeout()`) is respected -- see "Timeouts" below for how,
+   since PHP gives no public way to read a stream's configured timeout back.
 8. No defensive guards, no catch-all fallbacks: misuse fails loudly, as the native function would.
 
 ## Functions implemented
@@ -44,7 +44,17 @@ function it replaces. `src/map.php` returns the table phasync-babel reads to do 
 `stream_get_line`, `fpassthru`, `stream_copy_to_stream`; `stream_select`; `stream_socket_client`,
 `fsockopen` (connect with `STREAM_CLIENT_ASYNC_CONNECT`, wait writable, then report the exact
 result or error the blocking connect would); `stream_socket_accept`; `flock` (a blocking lock
-request becomes repeated `LOCK_NB` attempts with a phasync backoff).
+request becomes repeated `LOCK_NB` attempts with a phasync backoff); `stream_set_timeout` and
+`fclose` (not cooperative waits themselves -- see "Timeouts" below for why they're hooked).
+
+`fgets()`, `stream_get_line()` and `fgetcsv()` accumulate across as many underlying reads as a
+line, delimiter, or CSV record (including one with a quoted field spanning more than one line)
+takes to complete, matching the native functions' own blocking behaviour exactly rather than
+returning a short result. `fwrite()`/`fputs()` do the same for writing: a blocking write places
+all of `$data`, waiting for room as many times as it takes. `fread()` does not: a blocking
+`fread()` on a socket or pipe returns after one underlying read with whatever arrived, even if
+less than asked for and more is coming -- confirmed empirically to be genuine native behaviour,
+not a limitation, so the hooked replacement matches it by doing the same.
 
 ### Processes
 
@@ -54,6 +64,45 @@ the native functions); `popen`, `pclose`, `proc_open`, `proc_close`; `pcntl_wait
 `pcntl_waitpid` (a blocking wait becomes repeated `WNOHANG` probes with a phasync backoff, the
 same idea as `flock()`'s `LOCK_NB` backoff).
 
+## Timeouts
+
+Current PHP's `stream_get_meta_data()` no longer exposes the `sec`/`usec` keys it once did
+(confirmed empirically on PHP 8.5, and in php-src: PHP implements a socket stream's timeout with
+its own `poll()`/`select()` in userland, storing the value only in the stream's internal C struct
+-- not even `ext-sockets`' `socket_get_option(SO_RCVTIMEO)` sees it, since the kernel socket
+option is never actually set). So this package tracks a stream's timeout itself:
+`phasync\hooked\stream_set_timeout()` records what it's given in a table keyed by
+`get_resource_id()`; `phasync\hooked\fclose()` drops the entry when the stream closes (resource
+ids are reused); a stream never explicitly given one falls back to the `default_socket_timeout`
+ini setting, read fresh on each use rather than once at the stream's creation (the way PHP itself
+does it) -- this only differs from native when code changes that ini setting at runtime after
+opening streams, which is rare.
+
+Every hooked stream read/write (`fread`, `fwrite`, `fputs`, `fgets`, `fgetc`, `fgetcsv`,
+`stream_get_contents`, `stream_get_line`, `fpassthru`, `stream_copy_to_stream`) waits at most
+that long, and reproduces the native function's exact result and `timed_out` state on a timeout.
+Setting `stream_get_meta_data()['timed_out']` is itself only possible by engaging PHP's own
+timeout machinery for real, once: after phasync's cooperative wait already exhausts the
+configured timeout, one genuinely blocking native call runs with the timeout forced to a small
+non-zero value (confirmed empirically that an exact zero is specially treated as "don't wait at
+all" and never sets the flag) -- nothing is actually waited for since phasync already confirmed
+there's nothing ready, so this resolves immediately. That forced value is deliberately not
+restored afterwards: `stream_set_timeout()` itself always resets `timed_out` back to `false` as
+a side effect of being called at all, which would erase the very flag this is meant to set right
+before the caller observes it. This package's own waits never read the native attribute back (they
+use their own table), so this is harmless to this package's own later calls on the same stream; a
+native call made directly on it from outside this package afterwards is the one place the
+forced-tiny value is observable.
+
+What a timeout returns varies by function, matching native exactly in each case (confirmed
+empirically, since it is not consistent): `fread`, `fgetc`, `stream_get_contents`, `fpassthru`
+return whatever had been read so far (possibly nothing); `fgets`, `fgetcsv` do the same, keeping
+whatever line/record text had accumulated; `stream_get_line`, `fwrite`, `fputs` and
+`stream_copy_to_stream` return `false` outright even when something had already been
+read/written -- confirmed empirically to be real native behaviour (`stream_copy_to_stream`'s
+destination genuinely receives what had been copied before the timeout, while the function
+itself still reports `false`).
+
 ## Deviations from native behavior
 
 Everything below is a real, confirmed gap between a hooked replacement and the native function it
@@ -61,28 +110,6 @@ replaces, kept because closing it would require something PHP does not expose, o
 more implementation complexity than the case is worth. Nothing here is silent: each is also noted
 in the relevant source file's docblock.
 
-- **A stream's configured `stream_set_timeout()` cannot be read back.** Current PHP's
-  `stream_get_meta_data()` no longer exposes the `sec`/`usec` keys it once did (confirmed
-  empirically on PHP 8.5, and in php-src: PHP implements a socket stream's timeout with its own
-  `poll()`/`select()` in userland, storing the value only in the stream's internal C struct --
-  not even `ext-sockets`' `socket_get_option(SO_RCVTIMEO)` sees it, since the kernel socket
-  option is never actually set). Every hooked stream read/write (`fread`, `fwrite`, `fputs`,
-  `fgets`, `fgetc`, `fgetcsv`, `stream_get_contents`, `stream_get_line`, `fpassthru`,
-  `stream_copy_to_stream`) therefore waits *unbounded* for the stream to become ready inside a
-  coroutine, instead of giving up after a configured timeout the way the native blocking call
-  would. Outside a coroutine, nothing changes: the native function (and its real timeout
-  handling) runs directly.
-- **A value split across more than one socket read may come back short.** `fgets`, `fgetc`,
-  `fgetcsv` and `stream_get_line` each wait for readability once, then make one native call
-  (rule 3). If the data they're after (a full line, a CSV record, `stream_get_line`'s `$ending`)
-  has not entirely arrived by then, they return only what had arrived -- where the native blocking
-  call would have kept reading until the real boundary. This is the direct, intended consequence
-  of rule 3's "one native call": reimplementing each function's own parsing to loop until the
-  real boundary is found would be a large, bug-prone reimplementation of standard library
-  behavior for a case that only bites when a peer's write is itself slower than phasync's
-  readiness wait resolves -- practical code avoids it by writing a complete line/record before a
-  reader expects it. `fread`, `fwrite` and `fputs` share the same limitation when `$length` spans
-  more than what a single read/write satisfies.
 - **`stream_copy_to_stream()`'s seek-failure warning text.** When `$offset` is given and the
   source cannot seek, the native function emits two warnings: the engine's own (from whichever
   built-in is executing) and the function's own wrapping one. Calling `fseek()` from hooked

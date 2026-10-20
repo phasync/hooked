@@ -5,13 +5,22 @@ namespace phasync\hooked;
 /**
  * Cooperative replacement for {@see \fwrite()}.
  *
- * Built on {@see hookedWrite()}. A write that only partially fits (less than `$data` or
- * `$length` bytes written) is not retried here: that already matches the native function, which
- * also may write less than asked and leaves retrying to the caller.
+ * Built on {@see hookedWriteLoop()}: a *blocking* `fwrite()` writes everything asked of it,
+ * waiting for room as needed, rather than returning a short write the way a non-blocking one
+ * does -- confirmed empirically (filling a socket's send buffer, then releasing it from another
+ * process mid-call, let an otherwise-blocked blocking `fwrite()` complete instead of returning
+ * early). `$length`, when given, caps how much of `$data` is written, same as the native
+ * function (a negative or zero `$length` writes nothing, confirmed empirically -- not the same
+ * as `substr()`'s own handling of a negative length, so this does not simply delegate to
+ * `substr()` for that case).
  */
 function fwrite(mixed $stream, string $data, ?int $length = null): int|false
 {
-    return hookedWrite($stream, static fn () => \fwrite($stream, $data, $length));
+    if (null !== $length) {
+        $data = $length <= 0 ? '' : \substr($data, 0, $length);
+    }
+
+    return hookedWriteLoop($stream, $data);
 }
 
 /**

@@ -104,3 +104,28 @@ test('inside a coroutine, leaves the stream in blocking mode afterwards', functi
         expect(\stream_get_meta_data($a)['blocked'])->toBeTrue();
     });
 });
+
+test('inside a coroutine, a configured timeout is honoured and matches the native function exactly', function () {
+    // Confirmed empirically: a timed-out stream_get_contents() returns its partial content,
+    // not false (unlike stream_get_line()'s own, different, timeout behaviour).
+    [$nativeStream, $nativeStreamPeer] = sgc_pair();
+    \fwrite($nativeStreamPeer, 'partial-no-eof-yet');
+    \stream_set_timeout($nativeStream, 0, 150_000);
+    $nativeResult = \stream_get_contents($nativeStream);
+    $nativeTimedOut = \stream_get_meta_data($nativeStream)['timed_out'];
+
+    $hookedResult = null;
+    $hookedTimedOut = null;
+    phasync::run(function () use (&$hookedResult, &$hookedTimedOut) {
+        [$a, $aPeer] = sgc_pair();
+        \fwrite($aPeer, 'partial-no-eof-yet');
+        \phasync\hooked\stream_set_timeout($a, 0, 150_000);
+        $hookedResult = hooked_stream_get_contents($a);
+        $hookedTimedOut = \stream_get_meta_data($a)['timed_out'];
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedResult)->toBe('partial-no-eof-yet');
+    expect($hookedTimedOut)->toBe($nativeTimedOut);
+    expect($hookedTimedOut)->toBeTrue();
+});

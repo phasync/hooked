@@ -88,3 +88,32 @@ test('inside a coroutine, leaves the stream in blocking mode afterwards', functi
         expect(\stream_get_meta_data($a)['blocked'])->toBeTrue();
     });
 });
+
+test('inside a coroutine, a configured timeout is honoured and matches the native function exactly', function () {
+    [$nativeStream, $nativeStreamPeer] = fpt_pair();
+    \fwrite($nativeStreamPeer, 'partial-no-eof-yet');
+    \stream_set_timeout($nativeStream, 0, 150_000);
+    \ob_start();
+    $nativeResult = \fpassthru($nativeStream);
+    $nativeOutput = \ob_get_clean();
+    $nativeTimedOut = \stream_get_meta_data($nativeStream)['timed_out'];
+
+    $hookedResult = null;
+    $hookedOutput = null;
+    $hookedTimedOut = null;
+    phasync::run(function () use (&$hookedResult, &$hookedOutput, &$hookedTimedOut) {
+        [$a, $aPeer] = fpt_pair();
+        \fwrite($aPeer, 'partial-no-eof-yet');
+        \phasync\hooked\stream_set_timeout($a, 0, 150_000);
+        \ob_start();
+        $hookedResult = hooked_fpassthru($a);
+        $hookedOutput = \ob_get_clean();
+        $hookedTimedOut = \stream_get_meta_data($a)['timed_out'];
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedOutput)->toBe($nativeOutput);
+    expect($hookedOutput)->toBe('partial-no-eof-yet');
+    expect($hookedTimedOut)->toBe($nativeTimedOut);
+    expect($hookedTimedOut)->toBeTrue();
+});

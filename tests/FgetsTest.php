@@ -107,6 +107,59 @@ test('inside a coroutine, waits cooperatively for a line that has not arrived ye
     expect(\array_search('wrote', $log))->toBeLessThan(\array_search('read_end', $log));
 });
 
+test('a line split across several writes with delays is read as one complete line, matching the native function', function () {
+    [$nativeRead, $nativeWrite] = fgets_pair();
+    $pid = \pcntl_fork();
+    if (0 === $pid) {
+        \usleep(20_000);
+        \fwrite($nativeWrite, 'ab');
+        \usleep(40_000);
+        \fwrite($nativeWrite, "c\n");
+        \usleep(50_000); // stay alive until the parent is done with it
+        exit(0);
+    }
+    $nativeResult = \fgets($nativeRead);
+    \pcntl_waitpid($pid, $status);
+
+    $hookedResult = null;
+    phasync::run(function () use (&$hookedResult) {
+        [$a, $b] = fgets_pair();
+        phasync::go(function () use ($b) {
+            phasync::sleep(0.02);
+            \fwrite($b, 'ab');
+            phasync::sleep(0.04);
+            \fwrite($b, "c\n");
+        });
+        $hookedResult = hooked_fgets($a);
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedResult)->toBe("abc\n");
+});
+
+test('inside a coroutine, a configured timeout is honoured and matches the native function exactly', function () {
+    [$nativeStream, $nativeStreamPeer] = fgets_pair();
+    \fwrite($nativeStreamPeer, 'partial-no-newline');
+    \stream_set_timeout($nativeStream, 0, 150_000);
+    $nativeResult = \fgets($nativeStream);
+    $nativeTimedOut = \stream_get_meta_data($nativeStream)['timed_out'];
+
+    $hookedResult = null;
+    $hookedTimedOut = null;
+    phasync::run(function () use (&$hookedResult, &$hookedTimedOut) {
+        [$a, $aPeer] = fgets_pair();
+        \fwrite($aPeer, 'partial-no-newline');
+        \phasync\hooked\stream_set_timeout($a, 0, 150_000);
+        $hookedResult = hooked_fgets($a);
+        $hookedTimedOut = \stream_get_meta_data($a)['timed_out'];
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedResult)->toBe('partial-no-newline');
+    expect($hookedTimedOut)->toBe($nativeTimedOut);
+    expect($hookedTimedOut)->toBeTrue();
+});
+
 test('inside a coroutine, leaves the stream in blocking mode afterwards', function () {
     phasync::run(function () {
         [$a, $b] = fgets_pair();

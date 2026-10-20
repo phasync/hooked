@@ -91,6 +91,107 @@ test('inside a coroutine, waits cooperatively for room once the socket buffer is
     expect(\array_search('progress_end', $log))->toBeLessThan(\array_search('write_end', $log));
 });
 
+test('a write larger than fits in one go is sent in full across several partial writes', function () {
+    // A blocking fwrite() writes everything asked of it: confirmed empirically that filling a
+    // socket's send buffer, then releasing room from another process mid-call, lets an
+    // otherwise-blocked blocking fwrite() complete instead of returning a short write. This
+    // proves the hooked version does the same across *several* rounds of partial room, not
+    // just one.
+    phasync::run(function () {
+        [$a, $b] = fwrite_pair();
+        \stream_set_blocking($a, false);
+
+        $payload = \str_repeat('x', 65536);
+        $filled = 0;
+        while (true) {
+            $n = @\fwrite($a, $payload);
+            if (false === $n || 0 === $n) {
+                break;
+            }
+            $filled += $n;
+            if ($filled > 4 * 1024 * 1024) {
+                break;
+            }
+        }
+        \stream_set_blocking($a, true);
+
+        $toSend = \str_repeat('y', 200_000); // clearly more than one round of freed room will fit
+        $result = null;
+        $writer = phasync::go(function () use ($a, $toSend, &$result) {
+            $result = hooked_fwrite($a, $toSend);
+        });
+
+        // Drain in several small rounds, each only partially relieving the writer, forcing the
+        // write loop to wait more than once before it can finish.
+        $totalReceived = 0;
+        $rounds = 0;
+        while ($totalReceived < \strlen($toSend) + $filled) {
+            phasync::sleep(0.01);
+            $chunk = \fread($b, 20_000);
+            if (false === $chunk || '' === $chunk) {
+                break;
+            }
+            $totalReceived += \strlen($chunk);
+            ++$rounds;
+            if ($rounds > 200) {
+                break; // safety valve
+            }
+        }
+
+        phasync::await($writer);
+
+        expect($rounds)->toBeGreaterThan(1); // confirms more than one wait round really happened
+        expect($result)->toBe(\strlen($toSend));
+    });
+});
+
+test('inside a coroutine, a configured timeout is honoured and matches the native function exactly', function () {
+    // Confirmed empirically: a blocking fwrite() that cannot place everything within its
+    // configured timeout reports the whole call as false, even counting whatever had already
+    // been written in earlier internal attempts of the same call.
+    [$nativeStream, $nativeStreamPeer] = fwrite_pair();
+    \stream_set_blocking($nativeStream, false);
+    while (true) {
+        $n = @\fwrite($nativeStream, \str_repeat('x', 65536));
+        if (false === $n || 0 === $n) {
+            break;
+        }
+    }
+    \stream_set_blocking($nativeStream, true);
+    \stream_set_timeout($nativeStream, 0, 150_000);
+    // Expected on both sides (confirmed to match exactly): the native send() notice that fires
+    // for any timed-out fwrite(), not something specific to this package.
+    \set_error_handler(static fn () => true);
+    $nativeResult = \fwrite($nativeStream, 'more data that will not fit');
+    \restore_error_handler();
+    $nativeTimedOut = \stream_get_meta_data($nativeStream)['timed_out'];
+
+    $hookedResult = null;
+    $hookedTimedOut = null;
+    phasync::run(function () use (&$hookedResult, &$hookedTimedOut) {
+        [$a, $aPeer] = fwrite_pair();
+        \stream_set_blocking($a, false);
+        while (true) {
+            $n = @\fwrite($a, \str_repeat('x', 65536));
+            if (false === $n || 0 === $n) {
+                break;
+            }
+        }
+        \stream_set_blocking($a, true);
+        \phasync\hooked\stream_set_timeout($a, 0, 150_000);
+
+        \set_error_handler(static fn () => true);
+        $hookedResult = hooked_fwrite($a, 'more data that will not fit');
+        \restore_error_handler();
+        $hookedTimedOut = \stream_get_meta_data($a)['timed_out'];
+    });
+
+    expect($hookedResult)->toBe($nativeResult);
+    expect($hookedResult)->toBe(false);
+    expect($hookedTimedOut)->toBe($nativeTimedOut);
+    expect($hookedTimedOut)->toBeTrue();
+});
+
 test('inside a coroutine, leaves the stream in blocking mode afterwards', function () {
     phasync::run(function () {
         [$a, $b] = fwrite_pair();
