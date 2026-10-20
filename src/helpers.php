@@ -60,7 +60,8 @@ function withNonBlocking(mixed $stream, \Closure $fn): mixed
 
 /**
  * The timeout, in seconds, phasync\hooked's own waits on `$stream` should use, to reproduce what
- * a native timeout on it would do.
+ * a native timeout on it would do. `\PHP_FLOAT_MAX` means "no native timeout concept applies to
+ * this stream": wait unbounded, the same as the native blocking call would.
  *
  * Current PHP gives no public way to read back a stream's configured `stream_set_timeout()`
  * value (`stream_get_meta_data()` dropped the `sec`/`usec` keys it once had; the value lives
@@ -71,20 +72,65 @@ function withNonBlocking(mixed $stream, \Closure $fn): mixed
  * what it's given, keyed by {@see \get_resource_id()}, in {@see streamTimeoutTable()}.
  *
  * A stream with no entry there (`stream_set_timeout()` was never called on it through this
- * package) falls back to the `default_socket_timeout` ini setting, which is what PHP itself
- * applies to every socket stream that never had its timeout set explicitly -- confirmed
- * empirically true even for a plain `stream_socket_pair()`. PHP reads that ini value once, at
- * the moment the stream is created; this reads it fresh every time instead, since there is no
- * way to know a stream's creation time for one this package did not itself open. In practice
- * this only matters for code that changes `default_socket_timeout` at runtime after opening
- * streams, which is rare -- see the README's "Deviations" section.
+ * package) falls back to the `default_socket_timeout` ini setting *only for a socket stream*
+ * (`stream_get_meta_data()['stream_type']` containing `"socket"` -- confirmed empirically for
+ * `stream_socket_pair()` ("generic_socket"), a TCP client/accepted connection ("tcp_socket/ssl",
+ * also used for TLS), a UDP client ("udp_socket"), and a Unix socket ("unix_socket")). That ini
+ * setting is what PHP itself applies to every socket stream that never had its timeout set
+ * explicitly. A pipe (`proc_open()`/`popen()`) or `STDIN` reports `"STDIO"` instead (confirmed
+ * empirically) and has no timeout concept at all natively -- `stream_set_timeout()` on one is a
+ * confirmed no-op, returning `false` -- so this returns `\PHP_FLOAT_MAX` for those: wait
+ * unbounded, same as a real blocking read on a pipe does.
+ *
+ * PHP reads the ini value once, at the moment a socket stream is created; this reads it fresh
+ * every time instead, since there is no way to know a stream's creation time for one this
+ * package did not itself open. In practice this only matters for code that changes
+ * `default_socket_timeout` at runtime after opening streams, which is rare -- see the README's
+ * "Deviations" section.
  */
 function streamTimeout(mixed $stream): float
 {
     $table = &streamTimeoutTable();
     $id = \get_resource_id($stream);
+    if (isset($table[$id])) {
+        return $table[$id];
+    }
 
-    return $table[$id] ?? (float) \ini_get('default_socket_timeout');
+    $streamType = \stream_get_meta_data($stream)['stream_type'] ?? '';
+
+    return \str_contains(\strtolower($streamType), 'socket')
+        ? (float) \ini_get('default_socket_timeout')
+        : \PHP_FLOAT_MAX;
+}
+
+/**
+ * Restores `$stream`'s native timeout to what {@see streamTimeout()} says it really is, undoing
+ * any lingering effect of a previous {@see nativeTimeoutProbe()} on it.
+ *
+ * {@see nativeTimeoutProbe()} deliberately leaves a stream's native timeout forced to a small
+ * value after a timeout, since restoring it immediately would erase the very `timed_out` flag
+ * that call exists to set. That leaves a window: between a hooked call timing out and whatever
+ * uses the stream next, untranslated code (phasync itself, an excluded library) making a native
+ * call directly on that same stream would see the forced-tiny timeout instead of the real one.
+ * This closes that window as early as this package can: every hooked function that waits on a
+ * stream's timeout calls this first, before anything else, so the native value is correct again
+ * before any native call -- this package's own or, from then on, anyone else's -- is made.
+ * Between the timeout and that next hooked call, the forced-tiny value is genuinely observable
+ * to untranslated code; this package has no way to act any earlier than its own next call.
+ *
+ * A no-op (skips the native call entirely) for a stream `streamTimeout()` says has no native
+ * timeout concept (`\PHP_FLOAT_MAX`, see its docblock) -- calling `stream_set_timeout()` on one
+ * is already confirmed to do nothing, so this avoids the pointless call.
+ */
+function restoreStreamTimeout(mixed $stream): void
+{
+    $timeout = streamTimeout($stream);
+    if (\PHP_FLOAT_MAX === $timeout) {
+        return;
+    }
+    $seconds = (int) $timeout;
+    $microseconds = (int) \round(($timeout - $seconds) * 1_000_000);
+    \stream_set_timeout($stream, $seconds, $microseconds);
 }
 
 /**
@@ -166,6 +212,8 @@ function nativeTimeoutProbe(mixed $stream, \Closure $nativeCall): mixed
  */
 function hookedRead(mixed $stream, \Closure $nativeCall): mixed
 {
+    restoreStreamTimeout($stream);
+
     if (!inCoroutine() || streamNeverBlocks($stream) || \stream_get_meta_data($stream)['unread_bytes'] > 0) {
         return $nativeCall();
     }
@@ -234,6 +282,8 @@ function hookedRead(mixed $stream, \Closure $nativeCall): mixed
  */
 function hookedLineRead(mixed $stream, ?int $maxBytes, \Closure $attempt, \Closure $isComplete): string|false
 {
+    restoreStreamTimeout($stream);
+
     if (!inCoroutine() || streamNeverBlocks($stream)) {
         return $attempt($maxBytes);
     }
@@ -315,6 +365,7 @@ function hookedLineRead(mixed $stream, ?int $maxBytes, \Closure $attempt, \Closu
 function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk, ?bool &$timedOut = null): int
 {
     $timedOut = false;
+    restoreStreamTimeout($stream);
 
     if (!inCoroutine() || streamNeverBlocks($stream)) {
         $chunk = \stream_get_contents($stream, $maxLength);
@@ -393,6 +444,8 @@ function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk, ?bool
  */
 function hookedWriteLoop(mixed $stream, string $data): int|false
 {
+    restoreStreamTimeout($stream);
+
     if (!inCoroutine() || streamNeverBlocks($stream)) {
         return \fwrite($stream, $data);
     }

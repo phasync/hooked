@@ -76,7 +76,12 @@ option is never actually set). So this package tracks a stream's timeout itself:
 ids are reused); a stream never explicitly given one falls back to the `default_socket_timeout`
 ini setting, read fresh on each use rather than once at the stream's creation (the way PHP itself
 does it) -- this only differs from native when code changes that ini setting at runtime after
-opening streams, which is rare.
+opening streams, which is rare -- but *only for a socket stream*
+(`stream_get_meta_data()['stream_type']` containing `"socket"`, confirmed empirically for
+`stream_socket_pair()`, a TCP/TLS or UDP client, and a Unix socket). A pipe
+(`proc_open()`/`popen()`) or `STDIN` reports `"STDIO"` instead and has no timeout concept at all
+natively (`stream_set_timeout()` on one is a confirmed no-op) -- those wait unbounded, same as a
+real blocking read on a pipe does.
 
 Every hooked stream read/write (`fread`, `fwrite`, `fputs`, `fgets`, `fgetc`, `fgetcsv`,
 `stream_get_contents`, `stream_get_line`, `fpassthru`, `stream_copy_to_stream`) waits at most
@@ -86,13 +91,21 @@ timeout machinery for real, once: after phasync's cooperative wait already exhau
 configured timeout, one genuinely blocking native call runs with the timeout forced to a small
 non-zero value (confirmed empirically that an exact zero is specially treated as "don't wait at
 all" and never sets the flag) -- nothing is actually waited for since phasync already confirmed
-there's nothing ready, so this resolves immediately. That forced value is deliberately not
-restored afterwards: `stream_set_timeout()` itself always resets `timed_out` back to `false` as
-a side effect of being called at all, which would erase the very flag this is meant to set right
-before the caller observes it. This package's own waits never read the native attribute back (they
-use their own table), so this is harmless to this package's own later calls on the same stream; a
-native call made directly on it from outside this package afterwards is the one place the
-forced-tiny value is observable.
+there's nothing ready, so this resolves immediately.
+
+That forced value is deliberately not restored *immediately*: `stream_set_timeout()` itself
+always resets `timed_out` back to `false` as a side effect of being called at all, which would
+erase the very flag this is meant to set right before the caller observes it. Instead, every
+hooked function that waits on a stream's timeout calls `phasync\hooked\restoreStreamTimeout()`
+first, before anything else -- so the real timeout (the recorded one, or the socket default) is
+back in place before the start of whichever hooked call touches that stream next, and
+`phasync\hooked\stream_set_timeout()` does the same before setting a new one. This package's own
+waits never depend on the native attribute anyway (they use their own table), so the forced-tiny
+value never affects this package's own correctness either way. The window it is actually
+observable in is narrow but real: between a hooked call timing out and whatever touches that
+stream next, untranslated code (phasync itself, an excluded library) making a *native* call
+directly on that same stream would see the forced-tiny timeout instead of the real one -- this
+package has no way to act any earlier than its own next hooked call on that stream.
 
 What a timeout returns varies by function, matching native exactly in each case (confirmed
 empirically, since it is not consistent): `fread`, `fgetc`, `stream_get_contents`, `fpassthru`

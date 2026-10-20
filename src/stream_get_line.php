@@ -35,6 +35,8 @@ namespace phasync\hooked;
  */
 function stream_get_line(mixed $stream, int $length, string $ending = ''): string|false
 {
+    restoreStreamTimeout($stream);
+
     if ($length < 0 || !inCoroutine() || streamNeverBlocks($stream)) {
         return \stream_get_line($stream, $length, $ending);
     }
