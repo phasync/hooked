@@ -32,8 +32,14 @@ return [
     'flock' => 'phasync\hooked\flock',
 
     // Tranche 2: processes
+    'exec' => 'phasync\hooked\exec',
+    'shell_exec' => 'phasync\hooked\shell_exec',
+    'system' => 'phasync\hooked\system',
+    'passthru' => 'phasync\hooked\passthru',
     'popen' => 'phasync\hooked\popen',
     'pclose' => 'phasync\hooked\pclose',
     'proc_open' => 'phasync\hooked\proc_open',
     'proc_close' => 'phasync\hooked\proc_close',
+    'pcntl_wait' => 'phasync\hooked\pcntl_wait',
+    'pcntl_waitpid' => 'phasync\hooked\pcntl_waitpid',
 ];

@@ -48,7 +48,11 @@ request becomes repeated `LOCK_NB` attempts with a phasync backoff).
 
 ### Processes
 
-`popen`, `pclose`, `proc_open`, `proc_close`.
+`exec`, `shell_exec`, `system`, `passthru` (each runs `$command` cooperatively via its own
+internal `proc_open()`, capturing only stdout -- stderr is inherited straight through, same as
+the native functions); `popen`, `pclose`, `proc_open`, `proc_close`; `pcntl_wait`,
+`pcntl_waitpid` (a blocking wait becomes repeated `WNOHANG` probes with a phasync backoff, the
+same idea as `flock()`'s `LOCK_NB` backoff).
 
 ## Deviations from native behavior
 
@@ -112,3 +116,19 @@ in the relevant source file's docblock.
   `popen($command, 'r')` reaches this process's own stderr, not the returned pipe), and records
   the association between the returned pipe and the process so `pclose()` can poll it
   cooperatively, the same way `proc_close()` does.
+- **`exec()`/`shell_exec()`/`system()`/`passthru()` build their own child process.** None of the
+  four hand the caller a stream to wait on, so each starts `$command` with its own internal
+  `proc_open()` (a string command already runs through `/bin/sh -c`, same as the native
+  functions), inheriting stdin/stderr the same way `popen()` does and capturing only stdout,
+  which is read to EOF with the same chunked loop `stream_get_contents()`/`fpassthru()` use
+  (`hookedReadLoop()`), then reaps the child the way `proc_close()` does. `exec()`'s `$output`
+  and `system()`'s/`exec()`'s return value are built from the raw captured stdout with the exact
+  algorithm the native functions use (confirmed empirically): split on `"\n"`, drop exactly one
+  trailing empty segment if the capture ended in `"\n"`, `rtrim()` each remaining line, and take
+  the last one. A `null === array_key_last($array)` check is used instead of
+  `$array[array_key_last($array)] ?? ''` for the empty-output case, since the latter indexes with
+  a `null` key, which PHP 8.5 deprecates ("Using null as array offset") where the native functions
+  raise no such notice on empty output. All four return their documented failure value (`false`,
+  or `null` for `shell_exec()`/`passthru()`) if the internal `proc_open()` call fails outright --
+  essentially unreachable through a real shell command, the same caveat the native functions have
+  (`sh -c anything` always "runs" even when `anything` itself fails).
