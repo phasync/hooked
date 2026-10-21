@@ -23,7 +23,9 @@ namespace phasync\hooked;
  * calling the non-blocking native function repeatedly. Reading a single byte at a time avoids
  * the asymmetry entirely (each native `fread($stream, 1)` either returns a real byte or nothing,
  * never "some but not enough"), at the cost of one native call per byte -- accepted, since lines
- * read this way are short in practice.
+ * read this way are short in practice. Each byte is tried first (rule 3): only when `fread()`
+ * returns `''` and `\feof($stream)` is still false does this wait for readability, then try
+ * again.
  *
  * `stream_get_line()`'s own `$length` allows `$length` bytes outright, unlike `fgets()`'s
  * `$length - 1` (confirmed empirically to differ, and irrelevant here anyway since this counts
@@ -49,10 +51,12 @@ function stream_get_line(mixed $stream, int $length, string $ending = ''): strin
 
     withNonBlocking($stream, function () use ($stream, $maxBytes, $ending, $endingLength, $timeout, &$buffer, &$timedOut) {
         while (null === $maxBytes || \strlen($buffer) < $maxBytes) {
-            if (\feof($stream)) {
-                return;
-            }
-            if (0 === \stream_get_meta_data($stream)['unread_bytes']) {
+            $byte = \fread($stream, 1);
+            if (false === $byte || '' === $byte) {
+                if (\feof($stream)) {
+                    return; // genuine EOF
+                }
+                // Nothing yet, not EOF: only now does a real wait -- and cancellation -- happen.
                 try {
                     \phasync::readable($stream, $timeout);
                 } catch (\phasync\TimeoutException) {
@@ -60,10 +64,8 @@ function stream_get_line(mixed $stream, int $length, string $ending = ''): strin
 
                     return;
                 }
-            }
-            $byte = \fread($stream, 1);
-            if (false === $byte || '' === $byte) {
-                return; // EOF
+
+                continue; // a byte should be there now; try fread() again
             }
             $buffer .= $byte;
             if ($endingLength > 0 && \str_ends_with($buffer, $ending)) {

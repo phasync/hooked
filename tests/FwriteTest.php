@@ -201,9 +201,15 @@ test('inside a coroutine, leaves the stream in blocking mode afterwards', functi
     });
 });
 
-test('a write whose wait is cut short by a cancellation that already reached this fiber once elsewhere (its own cleanup, after a first wait was cancelled) still happens, like a native call would -- with no warning -- and the cancellation still stands', function () {
+test('a cleanup write after a cancellation that already reached this fiber once elsewhere (its own first wait was cancelled) completes with no exception at all, when the socket already has room: it never has to wait', function () {
+    // Unlike the old shielded-retry fix this replaces, there is nothing to shield here: a write
+    // to an already-writable socket makes its native, non-blocking attempt first (rule 3) and
+    // succeeds on that attempt alone, without ever calling phasync::writable() -- so this
+    // fiber's already-sticky cancellation is never even checked, exactly like ext-phasync's own
+    // fwrite() (see FreadTest.php's matching reference-behaviour case). No warning either, since
+    // nothing was cut short: this write was never going to wait in the first place.
     [$a, $b] = fwrite_pair();
-    $rethrown = false;
+    $writeResult = null;
     $warned = false;
     \set_error_handler(function (int $errno, string $message) use (&$warned): bool {
         if (\str_contains($message, 'cut short')) {
@@ -215,16 +221,12 @@ test('a write whose wait is cut short by a cancellation that already reached thi
         return false;
     }, \E_USER_WARNING);
     try {
-        phasync::run(function () use ($a, &$rethrown) {
-            $fiber = phasync::go(function () use ($a, &$rethrown) {
+        phasync::run(function () use ($a, &$writeResult) {
+            $fiber = phasync::go(function () use ($a, &$writeResult) {
                 try {
                     phasync::sleep(10); // the first wait: this is what gets cancelled
                 } catch (\phasync\CancelledException) {
-                    try {
-                        hooked_fwrite($a, 'bye'); // the cleanup write: a second wait
-                    } catch (\phasync\CancelledException) {
-                        $rethrown = true; // the cancellation itself still stands: not swallowed
-                    }
+                    $writeResult = hooked_fwrite($a, 'bye'); // the cleanup write: no second wait needed
                 }
             });
             phasync::sleep(0.01);
@@ -237,8 +239,45 @@ test('a write whose wait is cut short by a cancellation that already reached thi
 
     \stream_set_blocking($b, false);
     expect(\fread($b, 3))->toBe('bye'); // the native fwrite() a blocking call would have made: it happened
+    expect($writeResult)->toBe(3); // the byte count, not an exception -- ext-phasync's own behaviour
+    expect($warned)->toBeFalse();
+});
+
+test('a cleanup write after a second cancellation still throws when the socket genuinely has no room: the write really does have to wait', function () {
+    // The other half of the rule: cancellation surfaces exactly where a real wait happens, no
+    // more and no less. Filling the send buffer first means this write cannot make progress on
+    // its first, non-blocking attempt, so it must call phasync::writable() -- and that is where
+    // this fiber's already-sticky cancellation (from its own earlier, cancelled wait) throws,
+    // matching what a real wait would do with the extension too.
+    [$a, $b] = fwrite_pair();
+    \stream_set_blocking($a, false);
+    while (true) {
+        $n = @\fwrite($a, \str_repeat('x', 65536));
+        if (false === $n || 0 === $n) {
+            break;
+        }
+    }
+    \stream_set_blocking($a, true);
+
+    $rethrown = false;
+    phasync::run(function () use ($a, &$rethrown) {
+        $fiber = phasync::go(function () use ($a, &$rethrown) {
+            try {
+                phasync::sleep(10); // the first wait: this is what gets cancelled
+            } catch (\phasync\CancelledException) {
+                try {
+                    hooked_fwrite($a, 'bye'); // the socket is full: this really has to wait
+                } catch (\phasync\CancelledException) {
+                    $rethrown = true;
+                }
+            }
+        });
+        phasync::sleep(0.01);
+        phasync::cancel($fiber);
+        phasync::sleep(0.1);
+    });
+
     expect($rethrown)->toBeTrue();
-    expect($warned)->toBeFalse(); // and is never reported as cut short
 });
 
 test('fputs is an alias of fwrite', function () {

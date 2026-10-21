@@ -198,10 +198,16 @@ function nativeTimeoutProbe(mixed $stream, \Closure $nativeCall): mixed
  *
  * Outside a coroutine, on a stream that never blocks (`streamNeverBlocks()`), or with data
  * already sitting in PHP's read buffer (rule 6), `$nativeCall` runs directly -- no wait, no
- * blocking-mode change. Otherwise the stream is switched to non-blocking, phasync::readable()
- * waits for data (for at most {@see streamTimeout()}), `$nativeCall` runs (now unable to block),
- * and the stream is switched back. If the wait times out, {@see nativeTimeoutProbe()} reproduces
- * the native function's own timeout result exactly, including `timed_out`.
+ * blocking-mode change. Otherwise the stream is switched to non-blocking and `$nativeCall` is
+ * tried right away (rule 3): if that already has something to return -- a non-empty value, or
+ * `fgetc()`'s own `false` at genuine EOF -- it returns immediately, exactly as the native
+ * function would if data happened to already be there, without ever checking phasync's own
+ * cancellation. Only when that attempt makes no progress (`fread()`'s `''`, `fgetc()`'s `false`,
+ * neither at EOF: the non-blocking "nothing yet" signal both share with a plain "would block")
+ * does `phasync::readable()` actually wait (for at most {@see streamTimeout()}), after which
+ * `$nativeCall` runs once more (now something is there). If the wait times out,
+ * {@see nativeTimeoutProbe()} reproduces the native function's own timeout result exactly,
+ * including `timed_out`.
  *
  * @template T
  *
@@ -221,6 +227,13 @@ function hookedRead(mixed $stream, \Closure $nativeCall): mixed
     $timeout = streamTimeout($stream);
     $timedOut = false;
     $result = withNonBlocking($stream, function () use ($stream, $nativeCall, $timeout, &$timedOut) {
+        $value = $nativeCall();
+        if (false !== $value && '' !== $value) {
+            return $value;
+        }
+        if (\feof($stream)) {
+            return $value; // genuine EOF: that is the real result, not "nothing yet"
+        }
         try {
             \phasync::readable($stream, $timeout);
         } catch (\phasync\TimeoutException) {
@@ -253,10 +266,13 @@ function hookedRead(mixed $stream, \Closure $nativeCall): mixed
  * for the newline and returns the whole line in one call. Calling the native function again
  * after more has arrived picks up exactly where the stream position left off (confirmed: the two
  * partial reads concatenate to the identical string one blocking call would have returned), so
- * this loops: wait for readability (skipped per rule 6 when PHP's own buffer isn't empty), make
- * one `$attempt()` call, append it, and stop once `$isComplete()` says the accumulated buffer is
- * a finished result, EOF is reached, `$attempt()` itself returns `false` (also EOF, once
- * readability was just confirmed), or `$maxBytes` is reached.
+ * this loops: make one `$attempt()` call first (rule 3 -- confirmed empirically a non-blocking
+ * `fgets()` with nothing at all available yet returns `false`, same as at genuine EOF;
+ * `\feof($stream)` tells them apart). A real result (anything but that "nothing yet" `false`) is
+ * appended and checked against `$isComplete()` right away, without any wait. Only "nothing yet"
+ * makes this wait for readability, then try `$attempt()` again now that something should be
+ * there. Stops once `$isComplete()` says the accumulated buffer is a finished result, genuine
+ * EOF is reached, or `$maxBytes` is reached.
  *
  * `$maxBytes` is the *total* this call may ever accumulate, already converted to `fgets()`'s own
  * `$length - 1` convention by the caller (confirmed empirically) -- `$attempt()` is given how many
@@ -294,10 +310,13 @@ function hookedLineRead(mixed $stream, ?int $maxBytes, \Closure $attempt, \Closu
 
     withNonBlocking($stream, function () use ($stream, $maxBytes, $attempt, $isComplete, $timeout, &$buffer, &$timedOut) {
         while (null === $maxBytes || \strlen($buffer) < $maxBytes) {
-            if (\feof($stream)) {
-                return;
-            }
-            if (0 === \stream_get_meta_data($stream)['unread_bytes']) {
+            $remaining = null === $maxBytes ? null : $maxBytes - \strlen($buffer);
+            $chunk = $attempt($remaining);
+            if (false === $chunk) {
+                if (\feof($stream)) {
+                    return; // genuine EOF
+                }
+                // Nothing yet, not EOF: only now does a real wait -- and cancellation -- happen.
                 try {
                     \phasync::readable($stream, $timeout);
                 } catch (\phasync\TimeoutException) {
@@ -305,11 +324,8 @@ function hookedLineRead(mixed $stream, ?int $maxBytes, \Closure $attempt, \Closu
 
                     return;
                 }
-            }
-            $remaining = null === $maxBytes ? null : $maxBytes - \strlen($buffer);
-            $chunk = $attempt($remaining);
-            if (false === $chunk) {
-                return;
+
+                continue; // something should be there now; try $attempt() again
             }
             $buffer .= $chunk;
             if ($isComplete($buffer)) {
@@ -342,10 +358,10 @@ function hookedLineRead(mixed $stream, ?int $maxBytes, \Closure $attempt, \Closu
  * return early at whatever had arrived so far, never reaching real EOF (confirmed empirically: a
  * non-blocking `stream_get_contents()` on a socket with no more data queued returns what is there
  * and leaves `feof()` false). So this loops the way {@see \phasync\io::file_get_contents()} does:
- * wait for readability only when PHP's own read buffer is empty (rule 6), for at most
- * {@see streamTimeout()} (fresh for each wait, not a shared deadline, same as everywhere else in
- * this package -- see {@see hookedLineRead()}'s docblock), then one `fread()` chunk that cannot
- * block, repeated until done.
+ * one `fread()` chunk first (rule 3); only when that returns nothing *and* `\feof($stream)` is
+ * still false does it wait for readability, for at most {@see streamTimeout()} (fresh for each
+ * wait, not a shared deadline, same as everywhere else in this package -- see
+ * {@see hookedLineRead()}'s docblock), then try the same `fread()` again.
  *
  * On a timeout, stops and returns what had been read so far (after one more attempt via
  * {@see nativeTimeoutProbe()}, to pick up anything that arrived in the meantime and to set
@@ -382,21 +398,21 @@ function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk, ?bool
         $total = 0;
         $chunkSize = 65536;
         while (null === $maxLength || $total < $maxLength) {
-            if (\feof($stream)) {
-                break;
-            }
-            if (0 === \stream_get_meta_data($stream)['unread_bytes']) {
+            $want = null === $maxLength ? $chunkSize : \min($chunkSize, $maxLength - $total);
+            $chunk = \fread($stream, $want);
+            if (false === $chunk || '' === $chunk) {
+                if (\feof($stream)) {
+                    break; // genuine EOF
+                }
+                // Nothing yet, not EOF: only now does a real wait -- and cancellation -- happen.
                 try {
                     \phasync::readable($stream, $timeout);
                 } catch (\phasync\TimeoutException) {
                     $timedOut = true;
                     break;
                 }
-            }
-            $want = null === $maxLength ? $chunkSize : \min($chunkSize, $maxLength - $total);
-            $chunk = \fread($stream, $want);
-            if (false === $chunk || '' === $chunk) {
-                break;
+
+                continue; // something should be there now; try fread() again
             }
             $total += \strlen($chunk);
             $onChunk($chunk);
@@ -423,10 +439,19 @@ function hookedReadLoop(mixed $stream, ?int $maxLength, \Closure $onChunk, ?bool
  *
  * Used by `fwrite()`/`fputs()` directly, and by the write half of `stream_copy_to_stream()`,
  * where a single `fwrite()` of a whole chunk (rule 3) may need several native calls to place
- * all of it, each preceded by its own wait -- confirmed empirically that a *blocking* `fwrite()`
- * does the same internally (filling a socket's send buffer, then releasing it from another
- * process, made a blocking `fwrite()` that originally found no room succeed once room appeared,
- * rather than returning a short write immediately the way a non-blocking one does).
+ * all of it. Each attempt is a plain, non-blocking `fwrite()` first: when the socket's send
+ * buffer has room, that one call places everything (or whatever fits) immediately, exactly as
+ * the native function would with room available, without ever checking phasync's own
+ * cancellation (confirmed against a real app: a worker drain cancelling a coroutine mid-read,
+ * whose own cleanup then writes a goodbye such as a WebSocket close frame to a socket that is
+ * still writable, must reach the stream the same way a native `fwrite()` would -- no exception,
+ * since the write never actually has to wait). Only when `fwrite()` returns `0` (the send
+ * buffer is full right now: confirmed empirically distinct from `false`, which is a real
+ * failure such as a broken pipe) does `phasync::writable()` wait for room -- confirmed
+ * empirically that a *blocking* `fwrite()` does the same internally (filling a socket's send
+ * buffer, then releasing it from another process, made a blocking `fwrite()` that originally
+ * found no room succeed once room appeared, rather than returning a short write immediately the
+ * way a non-blocking one does) -- and the same `fwrite()` is tried again once that wait returns.
  *
  * phasync's own per-wait timeout ({@see streamTimeout()}) applies fresh to each wait here, same
  * as {@see hookedLineRead()}'s read-side equivalent.
@@ -456,38 +481,22 @@ function hookedWriteLoop(mixed $stream, string $data): int|false
         $total = 0;
         $length = \strlen($data);
         while ($total < $length) {
-            try {
-                \phasync::writable($stream, $timeout);
-            } catch (\phasync\TimeoutException) {
-                $timedOut = true;
-
-                return $total;
-            } catch (\phasync\CancelledException $e) {
-                // This fiber's cancellation already reached it once elsewhere (its own wait
-                // threw first, there) and is sticky from here on (phasync's own design): a plain
-                // retry would throw again immediately, before ever finding out whether $stream
-                // is actually ready -- cutting short a write a native fwrite() would simply have
-                // completed, since it has no concept of phasync's cancellation at all (confirmed:
-                // a worker drain cancelling a coroutine mid-read, whose own cleanup then writes a
-                // goodbye such as a WebSocket close frame, lost it this way). One shielded retry,
-                // bounded to a short, fixed timeout -- not $stream's own, possibly much longer or
-                // unbounded, configured one: a drain must not wait that out for this -- gives the
-                // write the same chance, then the cancellation still stands either way.
-                // $total's own update is moot: this always re-throws, so it's never returned.
+            $written = \fwrite($stream, \substr($data, $total));
+            if (false === $written) {
+                break; // a real failure (e.g. a broken pipe): no amount of waiting fixes this
+            }
+            if (0 === $written) {
+                // The send buffer is full right now, not a failure: only now does a real wait --
+                // and cancellation -- happen.
                 try {
-                    \phasync::shielded(function () use ($stream, $data, $total): void {
-                        \phasync::writable($stream, 0.05);
-                        \fwrite($stream, \substr($data, $total));
-                    });
+                    \phasync::writable($stream, $timeout);
                 } catch (\phasync\TimeoutException) {
-                    // still not ready even shielded and briefly bounded: nothing more to do
+                    $timedOut = true;
+
+                    return $total;
                 }
 
-                throw $e;
-            }
-            $written = \fwrite($stream, \substr($data, $total));
-            if (false === $written || 0 === $written) {
-                break;
+                continue; // there should be room now; try fwrite() again
             }
             $total += $written;
         }

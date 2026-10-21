@@ -1,6 +1,7 @@
 <?php
 
 use function phasync\hooked\fread as hooked_fread;
+use function phasync\hooked\fwrite as hooked_fwrite;
 
 function fread_pair(): array
 {
@@ -166,4 +167,40 @@ test('inside a coroutine, leaves the stream in blocking mode afterwards, also wh
             // expected: the stream is already closed, nothing more to assert about blocking mode
         }
     });
+});
+
+test('ext-phasync\'s own reference behaviour: a coroutine cancelled while blocked in fread() has its finally\'s fwrite to an already-writable socket complete, with no exception', function () {
+    // Measured directly against ext-phasync: a coroutine blocked in fread() is cancelled, fread()
+    // throws CancelledException (expected -- that read really was waiting), and the finally's own
+    // fwrite() to a socket that already has room completes and returns the byte count, no
+    // exception -- because the extension's own fwrite() tries the native, non-blocking write
+    // first and only waits (checking cancellation) when that attempt cannot make progress; since
+    // the socket is writable, it never has to wait at all. phasync\hooked's hookedWriteLoop()
+    // follows the identical rule (see its own docblock), so this must match exactly.
+    [$a, $aPeer] = fread_pair(); // never written to: the fread() below blocks until cancelled
+    [$c, $d] = fread_pair();     // writable throughout: never filled
+
+    $writeResult = null;
+    $rethrown = false;
+    phasync::run(function () use ($a, $c, &$writeResult, &$rethrown) {
+        $fiber = phasync::go(function () use ($a, $c, &$writeResult, &$rethrown) {
+            try {
+                hooked_fread($a, 5);
+            } catch (\phasync\CancelledException) {
+                try {
+                    $writeResult = hooked_fwrite($c, 'goodbye');
+                } catch (\phasync\CancelledException) {
+                    $rethrown = true;
+                }
+            }
+        });
+        phasync::sleep(0.01);
+        phasync::cancel($fiber);
+        phasync::sleep(0.1); // let the cancelled fiber's cleanup (above) run to completion
+    });
+
+    \stream_set_blocking($d, false);
+    expect(\fread($d, 7))->toBe('goodbye'); // the write really happened
+    expect($writeResult)->toBe(7); // ext-phasync's own reference: the byte count, not an exception
+    expect($rethrown)->toBeFalse();
 });

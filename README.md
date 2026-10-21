@@ -14,10 +14,16 @@ function it replaces. `src/map.php` returns the table phasync-babel reads to do 
    parameters, return type).
 2. **Outside a coroutine** (`\Fiber::getCurrent() === null`): call the native function and return
    its result. Nothing else.
-3. **Inside a coroutine**, never block the process: wait with phasync (`phasync::readable()`,
-   `phasync::writable()`, `phasync::sleep()`), then make one native call that cannot block. The
-   result must equal what the native call would have returned: return value, warnings and errors
-   (same message text), side effects (e.g. `stream_select()` modifying its array arguments).
+3. **Inside a coroutine**, never block the process: make one native, non-blocking call *first*.
+   If it already made progress (data read, room to write, or genuine EOF), that is the result --
+   returned without ever checking phasync's own cancellation, the same as a call that happened to
+   find the stream already ready would need no wait at all. Only when that attempt cannot make
+   progress (`EAGAIN`-equivalent: `''`/`false` on a read that isn't at EOF, `0` bytes written on a
+   write) does this wait with phasync (`phasync::readable()`, `phasync::writable()`,
+   `phasync::sleep()`), then make the same native call again, now that it should be able to
+   proceed. Either way the result must equal what the native call would have returned: return
+   value, warnings and errors (same message text), side effects (e.g. `stream_select()` modifying
+   its array arguments).
 4. Never leave a stream's blocking mode changed: if a replacement switches a stream to
    non-blocking for one call, it switches it back before returning, also on exceptions. A stream
    the caller already set to non-blocking themselves is left alone: the native call is used
@@ -26,8 +32,9 @@ function it replaces. `src/map.php` returns the table phasync-babel reads to do 
    native function is called directly, same as an in-memory stream (`php://memory`,
    `php://temp` -- not backed by a real file descriptor, so there is nothing for phasync's poller
    to wait on).
-6. Data already in PHP's stream read buffer (`stream_get_meta_data()['unread_bytes'] > 0`) is
-   readable now: no wait for the socket.
+6. Data already in PHP's stream read buffer, or already in the socket's kernel buffer, is picked
+   up by that first native attempt (rule 3) without any wait -- `unread_bytes` is not checked
+   specially to decide whether to wait; trying first subsumes it.
 7. A stream's own timeout (`stream_set_timeout()`) is respected -- see "Timeouts" below for how,
    since PHP gives no public way to read a stream's configured timeout back.
 8. No defensive guards, no catch-all fallbacks: misuse fails loudly, as the native function would.
