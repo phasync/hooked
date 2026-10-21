@@ -462,6 +462,28 @@ function hookedWriteLoop(mixed $stream, string $data): int|false
                 $timedOut = true;
 
                 return $total;
+            } catch (\phasync\CancelledException $e) {
+                // This fiber's cancellation already reached it once elsewhere (its own wait
+                // threw first, there) and is sticky from here on (phasync's own design): a plain
+                // retry would throw again immediately, before ever finding out whether $stream
+                // is actually ready -- cutting short a write a native fwrite() would simply have
+                // completed, since it has no concept of phasync's cancellation at all (confirmed:
+                // a worker drain cancelling a coroutine mid-read, whose own cleanup then writes a
+                // goodbye such as a WebSocket close frame, lost it this way). One shielded retry,
+                // bounded to a short, fixed timeout -- not $stream's own, possibly much longer or
+                // unbounded, configured one: a drain must not wait that out for this -- gives the
+                // write the same chance, then the cancellation still stands either way.
+                // $total's own update is moot: this always re-throws, so it's never returned.
+                try {
+                    \phasync::shielded(function () use ($stream, $data, $total): void {
+                        \phasync::writable($stream, 0.05);
+                        \fwrite($stream, \substr($data, $total));
+                    });
+                } catch (\phasync\TimeoutException) {
+                    // still not ready even shielded and briefly bounded: nothing more to do
+                }
+
+                throw $e;
             }
             $written = \fwrite($stream, \substr($data, $total));
             if (false === $written || 0 === $written) {

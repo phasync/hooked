@@ -201,6 +201,46 @@ test('inside a coroutine, leaves the stream in blocking mode afterwards', functi
     });
 });
 
+test('a write whose wait is cut short by a cancellation that already reached this fiber once elsewhere (its own cleanup, after a first wait was cancelled) still happens, like a native call would -- with no warning -- and the cancellation still stands', function () {
+    [$a, $b] = fwrite_pair();
+    $rethrown = false;
+    $warned = false;
+    \set_error_handler(function (int $errno, string $message) use (&$warned): bool {
+        if (\str_contains($message, 'cut short')) {
+            $warned = true;
+
+            return true;
+        }
+
+        return false;
+    }, \E_USER_WARNING);
+    try {
+        phasync::run(function () use ($a, &$rethrown) {
+            $fiber = phasync::go(function () use ($a, &$rethrown) {
+                try {
+                    phasync::sleep(10); // the first wait: this is what gets cancelled
+                } catch (\phasync\CancelledException) {
+                    try {
+                        hooked_fwrite($a, 'bye'); // the cleanup write: a second wait
+                    } catch (\phasync\CancelledException) {
+                        $rethrown = true; // the cancellation itself still stands: not swallowed
+                    }
+                }
+            });
+            phasync::sleep(0.01);
+            phasync::cancel($fiber);
+            phasync::sleep(0.1); // let the cancelled fiber's cleanup (above) run to completion
+        });
+    } finally {
+        \restore_error_handler();
+    }
+
+    \stream_set_blocking($b, false);
+    expect(\fread($b, 3))->toBe('bye'); // the native fwrite() a blocking call would have made: it happened
+    expect($rethrown)->toBeTrue();
+    expect($warned)->toBeFalse(); // and is never reported as cut short
+});
+
 test('fputs is an alias of fwrite', function () {
     phasync::run(function () {
         [$a, $b] = fwrite_pair();
