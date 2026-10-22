@@ -88,6 +88,74 @@ coroutine the host did not tie to a request -- keeps reading the real `PHP_SAPI`
 this package. The override is held in a `WeakMap` keyed by the `\Scope`, so it is forgotten the
 moment that scope is destroyed; `set_sapi_name($scope, null)` also clears it explicitly.
 
+## `sapi()`
+
+`phasync\hooked\sapi(\Closure $code, object $sapi): mixed` is the userland match for
+[ext-phasync](https://github.com/)'s `phasync\ext\sapi()` (its contract is the docblock of `sapi()`
+in `phasync.stub.php`): runs `$code` as one web request, so a host without the extension (Swerve,
+without `--ext`) can still run many requests concurrently in one worker. Keyed by
+`\Scope::getCurrent()` at the call, the same `WeakMap` mechanism `set_sapi_name()` above already
+uses -- which is why Swerve gives every request its own `\Scope` (see `swerve-modes`'
+`HttpConnection::serve()`). Calling it again in the same `\Scope` before the first call returns
+throws an `Error`, same as the extension. Unlike the extension (an engine-level intercept, usable
+anywhere), this needs a coroutine to run its writer in: call it from inside
+`phasync::run()`/`phasync::go()`.
+
+**Per request:** `echo`/`print`/inline HTML/`printf`/`var_dump()`/displayed errors/C extensions'
+output (all of it, unrewritten -- see "The bottom buffer" below); `header()`, `header_remove()`,
+`headers_list()`, `headers_sent()`, `http_response_code()`, `setcookie()`, `setrawcookie()`,
+`header_register_callback()`; `ob_start()` and the rest of the `ob_*` family, and `flush()`;
+`php://input` (`fopen()`, `file_get_contents()`, `readfile()`), `request_parse_body()`,
+`is_uploaded_file()`, `move_uploaded_file()`; `connection_aborted()`/`connection_status()`;
+`PHP_SAPI`/`php_sapi_name()` (via `set_sapi_name()`, above). Nothing else: statics, other globals,
+declarations, shutdown functions and error handlers are the worker's, same as the extension's
+`sapi()`.
+
+**The bottom buffer.** The first `sapi()` call in the process installs one real output handler,
+`ob_start($router, 1)` -- chunk size 1, so every single write reaches it -- underneath everything
+else, forever: every later request's `echo` etc. reaches it the normal way PHP already has, no
+rewriting. The router looks up the current request by `\Scope`; inside one, bytes go to that
+request's *own*, separately tracked `ob_start()` stack (never the real one again -- this package's
+`ob_*` replacements only ever touch their request's own stack), cascading through it exactly like
+nested real handlers do (chunk sizes, callback phase flags, `CLEANABLE`/`FLUSHABLE`/`REMOVABLE`),
+until they leave it for `$sapi->output()`, written by a coroutine of the request's own, with
+cooperative waits (`$sapi->send_headers()` runs once, just before the first byte, or at the end of
+a request with none); outside a request, the router is a pure passthrough.
+
+**Limits, from that design:**
+
+- Once installed, this one real handler never goes away: any *native* `ob_get_level()` et al.
+  called outside a request, for the rest of the process, reports one level more than before the
+  first `sapi()` call (this package's own router) -- harmless to what reaches the client either
+  way, but a real difference to code that inspects the real stack directly outside a request.
+  Worse, code outside a request calling `ob_end_clean()`/`ob_get_clean()` etc. with no buffer of
+  its own *pops this router instead*, silently breaking every request in the worker from then on;
+  this package does not guard against it (no real buffer existed there before either).
+- Output written by code that keeps running after `$code` has returned or thrown (a fiber of the
+  request still alive) is discarded: the writer only exists for the request's own lifetime.
+- `header()`'s `'Location'` always implies `302`, never the `303` native PHP sometimes uses for a
+  non-GET/HEAD request on HTTP/1.1+: the `$sapi` contract's `request_info()` has no protocol
+  version.
+- A notice/warning this package itself raises (`ob_flush()`'s "Failed to..." gating messages,
+  `header()`'s "headers already sent", ...) is always `E_USER_WARNING`/`E_USER_NOTICE` -- userland
+  code has no way to raise a true `E_NOTICE`/`E_WARNING` -- and names *this package's own* source
+  line, since `trigger_error()` cannot attribute a different one; native names the caller's.
+  `headers_sent()`'s own file/line (not the warning's) *is* the caller's, best-effort: captured
+  from the real output handler when the very first byte reaches it directly from an echo/print/
+  inline-HTML statement, but not when it first leaves through an explicit `ob_flush()`/
+  `ob_end_flush()`/`ob_get_flush()` call or the implicit end-of-request flush of a still-open level
+  -- those report no location (`''`/`0`) rather than guess wrong.
+- `ob_get_status()`'s `buffer_size` is always `16384` (a constant, not a real, growing allocation);
+  a `\Closure` handler's reported `name` is a best-effort `{closure:file:line}` (there is no
+  userland `zend_get_callable_name()`); `ob_get_clean()`'s/`ob_get_flush()`'s confirmed native
+  double-notice when a level is not `REMOVABLE` is reproduced as one notice, not two.
+- `request_parse_body()` (implemented here on every PHP version this package targets, not just the
+  native 8.4+): no RFC 2231 (`filename*=`) decoding; `full_path` always equals `name`;
+  `max_multipart_body_parts` has no `php.ini` fallback (unlimited unless given in `$options`); the
+  size-limit warnings' wording is a reasonable approximation, not guaranteed byte-identical to the
+  engine's own. `is_uploaded_file()`/`move_uploaded_file()` only ever recognise a file this
+  package's own `request_parse_body()` made, for the *current* request.
+
 ## Timeouts
 
 Current PHP's `stream_get_meta_data()` no longer exposes the `sec`/`usec` keys it once did
