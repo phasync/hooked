@@ -44,4 +44,7 @@ return [
     'proc_close' => 'phasync\hooked\proc_close',
     'pcntl_wait' => 'phasync\hooked\pcntl_wait',
     'pcntl_waitpid' => 'phasync\hooked\pcntl_waitpid',
+
+    // SAPI name (not a wait -- see src/php_sapi.php)
+    'php_sapi_name' => 'phasync\hooked\php_sapi_name',
 ];

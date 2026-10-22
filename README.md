@@ -7,6 +7,8 @@ without the phasync C extension.
 
 Every replacement lives in namespace `phasync\hooked` and has the exact signature of the native
 function it replaces. `src/map.php` returns the table phasync-babel reads to do the rewriting.
+One pair, `php_sapi()`/`php_sapi_name()` (see "SAPI name" below), is not a wait at all and so
+does not follow the rules below; everything else is.
 
 ## Rules every replacement follows
 
@@ -70,6 +72,21 @@ internal `proc_open()`, capturing only stdout -- stderr is inherited straight th
 the native functions); `popen`, `pclose`, `proc_open`, `proc_close`; `pcntl_wait`,
 `pcntl_waitpid` (a blocking wait becomes repeated `WNOHANG` probes with a phasync backoff, the
 same idea as `flock()`'s `LOCK_NB` backoff).
+
+### SAPI name
+
+`php_sapi_name()`, and the `PHP_SAPI` constant via `php_sapi()` (phasync-babel maps a constant to
+a function call, never to another constant -- see its README). Neither one follows the rules
+above: there is nothing to wait for here, only state to read. A host running requests without the
+phasync extension (Swerve, say) runs each request in its own `\Scope` (phasync's per-request
+scope) and calls `phasync\hooked\set_sapi_name(\Scope $scope, ?string $name)` once per request
+with that scope and its SAPI name; `php_sapi()`/`php_sapi_name()` then report that name for as
+long as `$scope` is the current one (`\Scope::getCurrent()`), including from inside a coroutine
+started with `phasync::run()`/`phasync::go()` while the scope is current, since those nest inside
+it. Code that runs outside any such scope -- while the application boots, in a background
+coroutine the host did not tie to a request -- keeps reading the real `PHP_SAPI`, same as without
+this package. The override is held in a `WeakMap` keyed by the `\Scope`, so it is forgotten the
+moment that scope is destroyed; `set_sapi_name($scope, null)` also clears it explicitly.
 
 ## Timeouts
 
