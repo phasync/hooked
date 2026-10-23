@@ -1,27 +1,27 @@
 {
-  "name": "phasync/hooked",
-  "description": "Cooperative blocking PHP function replacements for phasync",
-  "type": "library",
-  "license": "proprietary",
-  "require": {
-    "php": ">=8.1",
-    "phasync/phasync": "^2.0.4"
-  },
-  "require-dev": {
-    "pestphp/pest": "^3.0"
-  },
-  "autoload": {
-    "files": [
-      "src/_functions.php"
-    ]
-  },
-  "config": {
-    "allow-plugins": {
-      "pestphp/pest-plugin": true
-    }
-  },
-  "scripts": {
-    "test": "pest"
-  },
-  "minimum-stability": "stable"
+    "name": "phasync/hooked",
+    "description": "Cooperative blocking PHP function replacements for phasync",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.1",
+        "phasync/phasync": "^2.0.4"
+    },
+    "require-dev": {
+        "pestphp/pest": "^3.0"
+    },
+    "autoload": {
+        "files": [
+            "src/_functions.php"
+        ]
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "scripts": {
+        "test": "pest"
+    },
+    "minimum-stability": "stable"
 }
