@@ -26,8 +26,15 @@ namespace phasync\hooked;
  */
 function stream_socket_accept(mixed $socket, ?float $timeout = null, &$peer_name = null)
 {
-    if (!inCoroutine()) {
+    if (!inCoroutine() || streamNeverBlocks($socket) || 0.0 === (float) $timeout) {
+        // A non-blocking listener, or a timeout of 0, never waits natively: exactly native
         return \stream_socket_accept($socket, $timeout, $peer_name);
+    }
+    // Try first: a pending connection is accepted without waiting
+    $ready = [$socket];
+    $none  = null;
+    if (1 === \stream_select($ready, $none, $none, 0)) {
+        return \stream_socket_accept($socket, 0, $peer_name);
     }
 
     try {

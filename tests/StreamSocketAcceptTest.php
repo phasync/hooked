@@ -129,3 +129,46 @@ test('inside a coroutine, leaves the listening socket in blocking mode afterward
     \fclose($client);
     \fclose($server);
 });
+
+test('inside a coroutine, a non-blocking listener with timeout 0 accepts a pending connection, as natively', function () {
+    $server = \stream_socket_server('tcp://127.0.0.1:19930');
+    \stream_set_blocking($server, false);
+    $client = \stream_socket_client('tcp://127.0.0.1:19930');
+
+    phasync::run(function () use ($server) {
+        \phasync::readable($server);
+        $peer   = null;
+        $result = hooked_stream_socket_accept($server, 0, $peer);
+        expect(\is_resource($result))->toBeTrue();
+        // and nothing more pending: false at once with native's warning, without waiting
+        $warning = null;
+        \set_error_handler(function (int $errno, string $message) use (&$warning) {
+            $warning = $message;
+
+            return true;
+        });
+        $start = \microtime(true);
+        $again = hooked_stream_socket_accept($server, 0);
+        \restore_error_handler();
+        expect($again)->toBeFalse()
+            ->and(\microtime(true) - $start)->toBeLessThan(0.05)
+            ->and($warning)->toBe('stream_socket_accept(): Accept failed: Connection timed out');
+        \fclose($result);
+    });
+    \fclose($client);
+    \fclose($server);
+});
+
+test('inside a coroutine, timeout 0 on a blocking listener accepts a pending connection', function () {
+    $server = \stream_socket_server('tcp://127.0.0.1:19931');
+    $client = \stream_socket_client('tcp://127.0.0.1:19931');
+    \usleep(10000);
+
+    phasync::run(function () use ($server) {
+        $result = hooked_stream_socket_accept($server, 0);
+        expect(\is_resource($result))->toBeTrue();
+        \fclose($result);
+    });
+    \fclose($client);
+    \fclose($server);
+});
