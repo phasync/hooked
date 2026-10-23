@@ -107,9 +107,10 @@ output (all of it, unrewritten -- see "The bottom buffer" below); `header()`, `h
 `header_register_callback()`; `ob_start()` and the rest of the `ob_*` family, and `flush()`;
 `php://input` (`fopen()`, `file_get_contents()`, `readfile()`), `request_parse_body()`,
 `is_uploaded_file()`, `move_uploaded_file()`; `connection_aborted()`/`connection_status()`;
-`PHP_SAPI`/`php_sapi_name()` (via `set_sapi_name()`, above). Nothing else: statics, other globals,
-declarations, shutdown functions and error handlers are the worker's, same as the extension's
-`sapi()`.
+`PHP_SAPI`/`php_sapi_name()` (via `set_sapi_name()`, above); the session (`session_start()` and
+the rest of the `session_*` family, `$_SESSION` -- see "Sessions" below). Nothing else: statics,
+other globals, declarations, shutdown functions and error handlers are the worker's, same as the
+extension's `sapi()`.
 
 **The bottom buffer.** The first `sapi()` call in the process installs one real output handler,
 `ob_start($router, 1)` -- chunk size 1, so every single write reaches it -- underneath everything
@@ -161,6 +162,62 @@ a request with none); outside a request, the router is a pure passthrough.
   size-limit warnings' wording is a reasonable approximation, not guaranteed byte-identical to the
   engine's own. `is_uploaded_file()`/`move_uploaded_file()` only ever recognise a file this
   package's own `request_parse_body()` made, for the *current* request.
+
+## Sessions
+
+`session_start()` and the rest of the `session_*` family are a request's own, matching
+ext-phasync's `sapi()`: "A request's session is written and closed the way RSHUTDOWN would when
+it returns or throws; two requests on the same session id serialise on the files handler's lock
+cooperatively instead of blocking the worker." `$_SESSION` -- a plain global, unlike `$_GET`/
+`$_POST`/`$_COOKIE`/`$_FILES`, which `\Scope` itself already isolates (confirmed in its own
+source) -- is made a request's own the same way `swerve-modes`' README documents for exactly this
+("per-request process state, for framework authors"): a `phasync::onScopeChange()` hook
+(`ensureSessionScopeSwapInstalled()`, installed lazily on the first `session_start()`) saves the
+leaving scope's `$_SESSION` into a `WeakMap` slot and loads the entering scope's, for every scope
+in the process (including the worker's own root one) once installed at all.
+
+Unlike `sapi()`'s own output router, nothing here is ever left globally active outside a request:
+native `session_encode()`/`session_decode()` need an *active* native session to work at all
+(confirmed empirically -- "Cannot encode non-existent session"), and activating one for real would
+mean one process-wide `PS(id)`/`PS(session_status)` shared by every concurrent request, so this
+package never touches the engine's session module from inside a request. Instead,
+`session.serialize_handler`'s three formats (`php`, `php_serialize`, `php_binary`) are
+reimplemented in pure PHP (`session_serialize.php`), confirmed byte-for-byte interoperable with
+native both ways (a file either one writes, the other reads correctly) -- the one non-obvious
+piece is finding where *one* serialized value ends inside a larger buffer (needed for `php`'s
+`key|value` and `php_binary`'s length-prefixed-key formats): `unserialize()` has no public way to
+report that, but reliably warns `"Extra data starting at offset %d of %d bytes"` for trailing
+bytes after a complete value, and that offset *is* the answer.
+
+The default `'files'` backend is on-disk compatible with native (`save_path`'s `N;MODE;PATH` form,
+`sess_<id>` file names, `N` levels of one-character subdirectories from the id -- never created by
+this package, same as native: an operator-managed sharding scheme) and locks the same way:
+a blocking exclusive `flock()`, held from `session_start()` to `session_write_close()`/
+`session_abort()`, through `phasync\hooked\flock()` -- so a second request on the same id waits as
+a coroutine, other coroutines running meanwhile, exactly the contract's wording. A custom save
+handler (a `\SessionHandlerInterface` object, optionally also `\SessionIdInterface`/
+`\SessionUpdateTimestampHandlerInterface`, or the six-to-nine-callables form) is called exactly
+the way native calls one, with no extra locking imposed on top -- same as native, where only the
+files handler locks itself.
+
+The session cookie and `session.cache_limiter`'s response headers go through this package's own
+`setcookie()`/`header()`, confirmed byte-for-byte against native (`php -S`, since the CLI SAPI
+drops every header). Deviations:
+
+- `session.use_trans_sid` is not supported: only a cookie carries the session id, never a URL
+  parameter, and the `SID` constant is never defined.
+- `private`/`private_no_expire`/`public` cache limiters skip the `Last-Modified` header native
+  also sends (confirmed against `php -S`): it stats the *running script's own file*, which this
+  package's `$sapi` contract has no path for.
+- `php`/`php_binary` encode each `$_SESSION` entry with its own, independent `serialize()` call:
+  two entries that are the same object/array *by reference* lose that shared identity on decode
+  (each becomes its own copy) -- native's single call across the whole array preserves it via a
+  cross-entry backreference this package has no way to reproduce from pure PHP.
+- `session.lazy_write`'s skip-the-write optimisation is approximated by re-encoding and comparing
+  to what was read, not a cheaper dirty flag (no hook on `$_SESSION` writes to maintain one).
+- `session_start()`'s `$options['read_and_close']` closes the backend right after reading
+  (releasing the lock early) and never writes back; a session already closed this way is not
+  reactivated.
 
 ## Timeouts
 
