@@ -13,6 +13,16 @@ declare(strict_types=1);
 | (see SapiOutputTest.php's own top-of-file note for why a real echo cannot, under Pest).
 */
 
+function run_headers_with_info(array $requestInfo, \Closure $code): SapiDouble
+{
+    $sapi = new SapiDouble(requestInfo: $requestInfo);
+    \phasync::run(function () use ($sapi, $code) {
+        \phasync\hooked\sapi($code, $sapi);
+    });
+
+    return $sapi;
+}
+
 function run_headers(\Closure $code): SapiDouble
 {
     $sapi = new SapiDouble();
@@ -53,6 +63,42 @@ test("header('HTTP/1.1 ...') sets the status and keeps the full original line", 
 
 test("header('Location: ...') implies a 302 when no status was set", function () {
     $sapi = run_headers(function () {
+        \phasync\hooked\header('Location: /elsewhere');
+    });
+
+    expect($sapi->headersSent[0][0])->toBe(302);
+});
+
+test("header('Location: ...') implies 303 for a non-GET/HEAD request over HTTP/1.1 (confirmed native)", function () {
+    $sapi = run_headers_with_info(['method' => 'POST', 'protocol' => '1.1'], function () {
+        \phasync\hooked\header('Location: /elsewhere');
+    });
+
+    expect($sapi->headersSent[0][0])->toBe(303);
+});
+
+test("header('Location: ...') stays 302 over HTTP/1.0, even for a non-GET/HEAD request", function () {
+    $sapi = run_headers_with_info(['method' => 'POST', 'protocol' => '1.0'], function () {
+        \phasync\hooked\header('Location: /elsewhere');
+    });
+
+    expect($sapi->headersSent[0][0])->toBe(302);
+});
+
+test("header('Location: ...') stays 302 for GET/HEAD, even over HTTP/1.1", function () {
+    $sapiGet = run_headers_with_info(['method' => 'GET', 'protocol' => '1.1'], function () {
+        \phasync\hooked\header('Location: /elsewhere');
+    });
+    $sapiHead = run_headers_with_info(['method' => 'HEAD', 'protocol' => '1.1'], function () {
+        \phasync\hooked\header('Location: /elsewhere');
+    });
+
+    expect($sapiGet->headersSent[0][0])->toBe(302);
+    expect($sapiHead->headersSent[0][0])->toBe(302);
+});
+
+test("header('Location: ...') stays 302 when the protocol is absent from request_info()", function () {
+    $sapi = run_headers_with_info(['method' => 'POST'], function () {
         \phasync\hooked\header('Location: /elsewhere');
     });
 

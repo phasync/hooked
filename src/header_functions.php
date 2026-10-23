@@ -17,10 +17,11 @@ namespace phasync\hooked;
 /**
  * `header()`. `$response_code`, when given, always wins last (confirmed empirically: it overrides
  * even the status `'Location'`'s own 302/303-implying logic would otherwise have set), matching
- * `sapi_header_op()`'s own order. `'Location'` implying a redirect status is simplified to always
- * `302` (confirmed native sometimes uses `303` instead, based on the request's protocol version and
- * method -- information this package's `$sapi` contract does not expose; see the README's
- * "Deviations" section).
+ * `sapi_header_op()`'s own order. `'Location'` implying a redirect status matches
+ * `main/SAPI.c`'s exact rule: `303` for a non-GET/HEAD request whose protocol is newer than
+ * HTTP/1.0, read from `$sapi->request_info()['protocol']` (`'1.0'`/`'1.1'`, Swerve's own
+ * addition); `302` otherwise, including when `request_info()` has no `'protocol'` entry at all
+ * (an older `$sapi`).
  */
 function header(string $header, bool $replace = true, int $response_code = 0): void
 {
@@ -57,10 +58,8 @@ function header(string $header, bool $replace = true, int $response_code = 0): v
     if (false !== $colon) {
         $name = \trim(\substr($line, 0, $colon));
         if (0 === \strcasecmp($name, 'Location')) {
-            if ($state->status < 300 || $state->status > 399) {
-                if (201 !== $state->status) {
-                    $state->status = 302;
-                }
+            if (($state->status < 300 || $state->status > 399) && 201 !== $state->status) {
+                $state->status = locationImpliesRedirect($state) ? 303 : 302;
             }
         } elseif (0 === \strcasecmp($name, 'WWW-Authenticate')) {
             $state->status = 401;
@@ -77,6 +76,28 @@ function header(string $header, bool $replace = true, int $response_code = 0): v
     if (0 !== $response_code) {
         $state->status = $response_code;
     }
+}
+
+/**
+ * `main/SAPI.c`'s own rule for `header('Location: ...')`: `true` (303, "See Other") for a
+ * non-GET/HEAD request whose protocol is newer than HTTP/1.0 (`proto_num > 1000`, in the
+ * engine's own terms); `false` (302, "Found") otherwise -- including when
+ * `$sapi->request_info()['protocol']` is absent (an `$sapi` that predates it) or not a
+ * `'major.minor'` string, which this package treats the same as "unknown", not "HTTP/1.0".
+ */
+function locationImpliesRedirect(RequestState $state): bool
+{
+    $info = requestInfo($state);
+    $method = $info['method'] ?? null;
+    if (null === $method || 'HEAD' === $method || 'GET' === $method) {
+        return false;
+    }
+    $protocol = $info['protocol'] ?? null;
+    if (!\is_string($protocol) || !\preg_match('/^(\d+)\.(\d+)$/', $protocol, $m)) {
+        return false;
+    }
+
+    return ((int) $m[1]) * 1000 + (int) $m[2] > 1000;
 }
 
 /** `sapi_extract_response_code()`: the number after the first run of one-or-more spaces, or `200`. */

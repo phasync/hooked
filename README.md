@@ -137,9 +137,11 @@ a request with none); outside a request, the router is a pure passthrough.
   call that babel never rewrote (nothing between it and the real stack to hide anything from).
 - Output written by code that keeps running after `$code` has returned or thrown (a fiber of the
   request still alive) is discarded: the writer only exists for the request's own lifetime.
-- `header()`'s `'Location'` always implies `302`, never the `303` native PHP sometimes uses for a
-  non-GET/HEAD request on HTTP/1.1+: the `$sapi` contract's `request_info()` has no protocol
-  version.
+- `header()`'s `'Location'` implies `303` for a non-GET/HEAD request whose protocol
+  (`$sapi->request_info()['protocol']`, `'1.0'`/`'1.1'`) is newer than HTTP/1.0, matching
+  `main/SAPI.c`'s own rule exactly; `302` otherwise, including when `request_info()` has no
+  `'protocol'` entry at all (an `$sapi` that predates it, treated the same as "unknown", not as
+  HTTP/1.0 itself).
 - A notice/warning this package itself raises (`ob_flush()`'s "Failed to..." gating messages,
   `header()`'s "headers already sent", ...) is always `E_USER_WARNING`/`E_USER_NOTICE` -- userland
   code has no way to raise a true `E_NOTICE`/`E_WARNING` -- and names *this package's own* source
