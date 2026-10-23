@@ -7,10 +7,12 @@ namespace phasync\hooked;
  * without the extension (Swerve, without `--ext`): runs `$code` as one web request. While it runs,
  * and in every fiber started inside it (sharing its `\Scope`, the same way `phasync::run()`/
  * `phasync::go()` nest inside whichever one is current), `echo`, output buffering, `header()`,
- * `headers_list()`, `http_response_code()`, `setcookie()`, `php://input` and `request_parse_body()`
- * are that request's own, so many requests interleave in one worker -- see this package's README
- * for the full "sapi()" section, and `phasync.stub.php` in phasync-ext for the contract this
- * matches.
+ * `headers_list()`, `http_response_code()`, `setcookie()`, `php://input`, `request_parse_body()`
+ * and the session (`session_start()` and the rest of the `session_*` family) are that request's
+ * own, so many requests interleave in one worker -- see this package's README for the full
+ * "sapi()" section, and `phasync.stub.php` in phasync-ext for the contract this matches. An
+ * active session is written and closed the way RSHUTDOWN would ({@see closeSessionAtRequestEnd()}),
+ * when `$code` returns or throws.
  *
  * Does not create, enter or read a `\Scope` itself: the request's own state hangs on
  * `\Scope::getCurrent()` at the moment this is called ({@see requestStateTable()}), exactly the
@@ -63,16 +65,20 @@ function sapi(\Closure $code, object $sapi): mixed
         // callback that throws from a flush: without this, the next sapi() call in the same
         // Scope throws the nesting Error spuriously.
         try {
-            flushAllLevels($state);
+            closeSessionAtRequestEnd($state);
         } finally {
             try {
-                drainWriter($state);
+                flushAllLevels($state);
             } finally {
-                set_sapi_name($scope, null);
-                unset($table[$scope]);
-                foreach ($state->tempFiles as $path) {
-                    if (\is_file($path)) {
-                        \unlink($path);
+                try {
+                    drainWriter($state);
+                } finally {
+                    set_sapi_name($scope, null);
+                    unset($table[$scope]);
+                    foreach ($state->tempFiles as $path) {
+                        if (\is_file($path)) {
+                            \unlink($path);
+                        }
                     }
                 }
             }
