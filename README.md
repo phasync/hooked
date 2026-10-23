@@ -124,13 +124,17 @@ a request with none); outside a request, the router is a pure passthrough.
 
 **Limits, from that design:**
 
-- Once installed, this one real handler never goes away: any *native* `ob_get_level()` et al.
-  called outside a request, for the rest of the process, reports one level more than before the
-  first `sapi()` call (this package's own router) -- harmless to what reaches the client either
-  way, but a real difference to code that inspects the real stack directly outside a request.
-  Worse, code outside a request calling `ob_end_clean()`/`ob_get_clean()` etc. with no buffer of
-  its own *pops this router instead*, silently breaking every request in the worker from then on;
-  this package does not guard against it (no real buffer existed there before either).
+- Once installed, this one real handler never goes away -- but every `phasync\hooked` `ob_*`
+  replacement hides it outside a request: `ob_get_level()`, `ob_get_status()` and
+  `ob_list_handlers()` read as if it did not exist, and `ob_end_clean()`/`ob_end_flush()`/
+  `ob_flush()`/`ob_clean()`/`ob_get_flush()`/`ob_get_clean()`, with nothing else on the stack,
+  report "no buffer at all" (native's own wording for that case, confirmed empirically, not the
+  gated-level one) rather than actually flush, clean or pop it -- it is `REMOVABLE`/`FLUSHABLE`/
+  `CLEANABLE` itself (`ob_start()`'s own default flags), so a *native* call there, unguarded,
+  would. A level the application opens itself outside a request, with a plain native
+  `ob_start()`, still works exactly as it would without this package, right above the hidden
+  router. Only reachable through this package's own replacements, not a raw native `ob_get_level()`
+  call that babel never rewrote (nothing between it and the real stack to hide anything from).
 - Output written by code that keeps running after `$code` has returned or thrown (a fiber of the
   request still alive) is discarded: the writer only exists for the request's own lifetime.
 - `header()`'s `'Location'` always implies `302`, never the `303` native PHP sometimes uses for a

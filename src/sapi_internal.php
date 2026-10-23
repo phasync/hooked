@@ -151,17 +151,60 @@ function currentRequestState(): ?RequestState
  * `printf`, `var_dump()`, displayed error and C extension's output reaches it, with no rewriting
  * of any of that needed.
  *
- * Installed once, forever: see the README's "Deviations" section for what that means for native
- * `ob_*` introspection (`ob_get_level()` and kin) called *outside* a request, from then on.
+ * Installed once, forever -- but hidden: every `phasync\hooked` `ob_*` replacement that reports
+ * levels, status or handler names, or that ends/cleans/flushes the current one, is adjusted
+ * ({@see routerInstalled()}, used throughout `ob_functions.php`) to read as if this one real
+ * level, always the bottom-most (nothing is installed before it, ever), simply did not exist -- a
+ * level the application opens itself outside a request still works, natively, right above it.
  */
 function ensureOutputRouterInstalled(): void
 {
-    static $installed = false;
-    if ($installed) {
+    if (routerInstalled()) {
         return;
     }
-    $installed = true;
+    routerInstalled(true);
     \ob_start(outputRouter(...), 1);
+}
+
+/**
+ * Whether {@see ensureOutputRouterInstalled()} has installed the router in this process yet.
+ * `$set`, when given, records it (called once, by `ensureOutputRouterInstalled()` itself, right
+ * before installing it).
+ */
+function routerInstalled(?bool $set = null): bool
+{
+    static $installed = false;
+    if (null !== $set) {
+        $installed = $set;
+    }
+
+    return $installed;
+}
+
+/**
+ * The real native output stack's levels, outside a request, with the router's own entry (always
+ * index `0`, the bottom -- nothing is ever installed before it) removed and every remaining
+ * `'level'` decremented by one, so a level the application opened itself reads exactly as it
+ * would if the router did not exist. `[]` with nothing left, same as native `ob_get_status(true)`
+ * reports with no levels at all.
+ */
+function nativeStatusWithoutRouter(): array
+{
+    $statuses = \ob_get_status(true);
+    if (routerInstalled() && [] !== $statuses) {
+        \array_shift($statuses);
+        foreach ($statuses as &$status) {
+            --$status['level'];
+        }
+    }
+
+    return $statuses;
+}
+
+/** `ob_get_level()`'s real native count, outside a request, with the router's own level hidden. */
+function nativeLevelCountOutsideRequest(): int
+{
+    return \count(nativeStatusWithoutRouter());
 }
 
 /**

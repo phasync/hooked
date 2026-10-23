@@ -7,7 +7,15 @@ namespace phasync\hooked;
  *
  * Outside a request (no {@see currentRequestState()}): every one of these calls the native
  * function with the same arguments and returns its result, unchanged -- nothing here is specific
- * to coroutines; it is specific to being inside {@see \phasync\hooked\sapi()}.
+ * to coroutines; it is specific to being inside {@see \phasync\hooked\sapi()} -- *except* that
+ * `ensureOutputRouterInstalled()`'s one real, permanent router (see its own docblock) is hidden
+ * throughout: `ob_get_level()`, `ob_get_status()` and `ob_list_handlers()` read as if it did not
+ * exist (via {@see nativeStatusWithoutRouter()}/{@see nativeLevelCountOutsideRequest()}), and the
+ * end/get/flush/clean family treats "only the router is left" exactly like "no buffer at all"
+ * (native's own messages for that case, not the gated-level ones) -- it is never itself flushed,
+ * cleaned, or popped by code that does not know it is there. A level the application opens itself
+ * outside a request, with a plain native `ob_start()`, still works exactly as it would without
+ * this package, right above the hidden router.
  *
  * Inside one: they operate on {@see RequestState::$obStack}, the request's own emulated stack,
  * never the process's real one (which this package never touches again once
@@ -75,7 +83,7 @@ function ob_get_level(): int
 {
     $state = currentRequestState();
     if (null === $state) {
-        return \ob_get_level();
+        return nativeLevelCountOutsideRequest();
     }
 
     return \count($state->obStack);
@@ -131,7 +139,20 @@ function endLevelOp(string $function, int $op, int $requiredFlag, string $gatedV
 {
     $state = currentRequestState();
     if (null === $state) {
-        $result = match ($function) {
+        // With nothing but the hidden router left, this must act exactly like "no buffer at
+        // all" (native's own wording for that -- not the gated-level one -- and, for
+        // ob_get_clean(), its confirmed silent quirk): the router is REMOVABLE/FLUSHABLE/
+        // CLEANABLE (ob_start()'s own default flags), so calling the *native* function here
+        // unconditionally would actually flush, clean or pop it.
+        if (nativeLevelCountOutsideRequest() <= 0) {
+            if (!$silentWhenEmpty) {
+                \trigger_error(\sprintf('%s(): Failed to %s buffer. No buffer to %s', $function, $emptyVerb, $emptyVerb), \E_USER_NOTICE);
+            }
+
+            return false;
+        }
+
+        return match ($function) {
             'ob_flush' => \ob_flush(),
             'ob_clean' => \ob_clean(),
             'ob_end_flush' => \ob_end_flush(),
@@ -139,8 +160,6 @@ function endLevelOp(string $function, int $op, int $requiredFlag, string $gatedV
             'ob_get_flush' => \ob_get_flush(),
             'ob_get_clean' => \ob_get_clean(),
         };
-
-        return $result;
     }
     if ([] === $state->obStack) {
         if (!$silentWhenEmpty) {
@@ -166,7 +185,9 @@ function ob_get_status(bool $full_status = false): array
 {
     $state = currentRequestState();
     if (null === $state) {
-        return \ob_get_status($full_status);
+        $statuses = nativeStatusWithoutRouter();
+
+        return $full_status ? $statuses : ([] === $statuses ? [] : $statuses[\array_key_last($statuses)]);
     }
     if ([] === $state->obStack) {
         return [];
@@ -191,7 +212,7 @@ function ob_list_handlers(): array
 {
     $state = currentRequestState();
     if (null === $state) {
-        return \ob_list_handlers();
+        return \array_column(nativeStatusWithoutRouter(), 'name');
     }
 
     return \array_map(static fn (ObLevel $level): string => $level->name, $state->obStack);
