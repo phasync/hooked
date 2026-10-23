@@ -75,3 +75,7 @@ function run_sapi_scenario(string $name): array
         'stderr' => $err,
     ];
 }
+
+uses()->afterEach(function (): void {
+    session_temp_dir_cleanup();
+})->in(__DIR__);
