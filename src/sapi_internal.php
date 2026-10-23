@@ -121,6 +121,9 @@ final class RequestState
     /** @var array<string, true> tmp_name => true: what {@see \phasync\hooked\is_uploaded_file()} accepts */
     public array $uploadedFiles = [];
 
+    /** `null` until `session_start()` -- see `session_internal.php`'s own docblocks. */
+    public ?SessionState $session = null;
+
     public function __construct(public readonly object $sapi)
     {
         $this->wake = new \stdClass();
