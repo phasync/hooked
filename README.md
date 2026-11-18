@@ -91,8 +91,8 @@ moment that scope is destroyed; `set_sapi_name($scope, null)` also clears it exp
 ## `sapi()`
 
 `phasync\hooked\sapi(\Closure $code, object $sapi): mixed` is the userland match for
-[ext-phasync](https://github.com/)'s `phasync\ext\sapi()` (its contract is the docblock of `sapi()`
-in `phasync.stub.php`): runs `$code` as one web request, so a host without the extension (Swerve,
+[ext-swerve](https://github.com/phasync/ext-swerve)'s `Swerve\ext\sapi()` (its contract is the docblock of `sapi()`
+in `swerve.stub.php`): runs `$code` as one web request, so a host without the extension (Swerve,
 without `--ext`) can still run many requests concurrently in one worker. Keyed by
 `\Scope::getCurrent()` at the call, the same `WeakMap` mechanism `set_sapi_name()` above already
 uses -- which is why Swerve gives every request its own `\Scope` (see `swerve-modes`'
@@ -110,7 +110,7 @@ output (all of it, unrewritten -- see "The bottom buffer" below); `header()`, `h
 `PHP_SAPI`/`php_sapi_name()` (via `set_sapi_name()`, above); the session (`session_start()` and
 the rest of the `session_*` family, `$_SESSION` -- see "Sessions" below). Nothing else: statics,
 other globals, declarations, shutdown functions and error handlers are the worker's, same as the
-extension's `sapi()`.
+ext-swerve's `sapi()`.
 
 **The bottom buffer.** The first `sapi()` call in the process installs one real output handler,
 `ob_start($router, 1)` -- chunk size 1, so every single write reaches it -- underneath everything
@@ -166,7 +166,7 @@ a request with none); outside a request, the router is a pure passthrough.
 ## Sessions
 
 `session_start()` and the rest of the `session_*` family are a request's own, matching
-ext-phasync's `sapi()`: "A request's session is written and closed the way RSHUTDOWN would when
+ext-swerve's `sapi()`: "A request's session is written and closed the way RSHUTDOWN would when
 it returns or throws; two requests on the same session id serialise on the files handler's lock
 cooperatively instead of blocking the worker." `$_SESSION` -- a plain global, unlike `$_GET`/
 `$_POST`/`$_COOKIE`/`$_FILES`, which `\Scope` itself already isolates (confirmed in its own

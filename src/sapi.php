@@ -3,14 +3,14 @@
 namespace phasync\hooked;
 
 /**
- * Userland replacement for {@see \phasync\ext\sapi()} (ext-phasync's), for a host running requests
+ * Userland replacement for {@see \Swerve\ext\sapi()} (ext-swerve's), for a host running requests
  * without the extension (Swerve, without `--ext`): runs `$code` as one web request. While it runs,
  * and in every fiber started inside it (sharing its `\Scope`, the same way `phasync::run()`/
  * `phasync::go()` nest inside whichever one is current), `echo`, output buffering, `header()`,
  * `headers_list()`, `http_response_code()`, `setcookie()`, `php://input`, `request_parse_body()`
  * and the session (`session_start()` and the rest of the `session_*` family) are that request's
  * own, so many requests interleave in one worker -- see this package's README for the full
- * "sapi()" section, and `phasync.stub.php` in phasync-ext for the contract this matches. An
+ * "sapi()" section, and `swerve.stub.php` in ext-swerve for the contract this matches. An
  * active session is written and closed the way RSHUTDOWN would ({@see closeSessionAtRequestEnd()}),
  * when `$code` returns or throws.
  *
@@ -20,7 +20,7 @@ namespace phasync\hooked;
  * every request in a `\Scope` of its own (see `swerve-modes`' `HttpConnection::serve()`): two
  * concurrent `sapi()` calls in two different scopes are fully independent; calling this again
  * while the current scope already has one running -- without first entering a new `\Scope` -- is
- * nesting, and throws, same as the extension's `sapi()`.
+ * nesting, and throws, same as ext-swerve's `sapi()`.
  *
  * Unlike the extension's version (an engine-level intercept, usable from anywhere), this one needs
  * a coroutine to run its writer in ({@see ensureWriter()}): call it from inside

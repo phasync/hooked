@@ -23,7 +23,7 @@ namespace phasync\hooked;
  * PHP's own semantics for a handler's ability flags (`PHP_OUTPUT_HANDLER_CLEANABLE`/`_FLUSHABLE`/
  * `_REMOVABLE`), chunk-size triggering, and phase flags on the callback, confirmed empirically
  * against real `ob_start()` (see this package's README for the comparisons). `ob_get_level()`
- * reports only this request's own levels, same as the extension's `sapi()` and unlike plain PHP
+ * reports only this request's own levels, same as ext-swerve's `sapi()` and unlike plain PHP
  * running under ext-phasync's sibling without it.
  *
  * `trigger_error(..., E_USER_NOTICE)` is used for the gating notices native `ob_flush()`/

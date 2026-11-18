@@ -3,8 +3,8 @@
 namespace phasync\hooked;
 
 /**
- * Cooperative, per-request replacements for PHP's `session_*` functions, matching ext-phasync's
- * `sapi()` contract (`phasync.stub.php`/README): "A request's session is written and closed the
+ * Cooperative, per-request replacements for PHP's `session_*` functions, matching ext-swerve's
+ * `sapi()` contract (`swerve.stub.php`/README): "A request's session is written and closed the
  * way RSHUTDOWN would when it returns or throws; two requests on the same session id serialise on
  * the files handler's lock cooperatively instead of blocking the worker."
  *

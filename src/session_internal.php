@@ -4,7 +4,7 @@ namespace phasync\hooked;
 
 /**
  * Internal plumbing for the `session_*` replacements ({@see \phasync\hooked\sapi()}'s per-request
- * sessions, matching ext-phasync's: "A request's session is written and closed the way RSHUTDOWN
+ * sessions, matching ext-swerve's: "A request's session is written and closed the way RSHUTDOWN
  * would when it returns or throws; two requests on the same session id serialise on the files
  * handler's lock cooperatively instead of blocking the worker").
  *
