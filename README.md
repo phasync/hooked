@@ -5,6 +5,10 @@ PHP replacements for blocking global functions, so that code translated by
 to these) waits cooperatively inside [phasync](https://github.com/phasync/phasync) coroutines,
 without the phasync C extension.
 
+You need it only where ext-phasync cannot be loaded: with the extension, PHP's own `sleep()`,
+stream reads and the other blocking functions it overrides already wait cooperatively, and nothing
+needs rewriting.
+
 Every replacement lives in namespace `phasync\hooked` and has the exact signature of the native
 function it replaces. `src/map.php` returns the table phasync-babel reads to do the rewriting.
 One pair, `php_sapi()`/`php_sapi_name()` (see "SAPI name" below), is not a wait at all and so
@@ -120,11 +124,10 @@ moment that scope is destroyed; `set_sapi_name($scope, null)` also clears it exp
 
 `phasync\hooked\sapi(\Closure $code, object $sapi): mixed` is the userland match for
 [ext-swerve](https://github.com/phasync/ext-swerve)'s `Swerve\ext\sapi()` (its contract is the docblock of `sapi()`
-in `swerve.stub.php`): runs `$code` as one web request, so a host without the extension (Swerve,
-without `--ext`) can still run many requests concurrently in one worker. Keyed by
+in `swerve.stub.php`): runs `$code` as one web request, so a host without the extension can still run many requests
+concurrently in one worker. Keyed by
 `\Scope::getCurrent()` at the call, the same `WeakMap` mechanism `set_sapi_name()` above already
-uses -- which is why Swerve gives every request its own `\Scope` (see `swerve-modes`'
-`HttpConnection::serve()`). Calling it again in the same `\Scope` before the first call returns
+uses -- which is why such a host gives every request its own `\Scope`. Calling it again in the same `\Scope` before the first call returns
 throws an `Error`, same as the extension. Unlike the extension (an engine-level intercept, usable
 anywhere), this needs a coroutine to run its writer in: call it from inside
 `phasync::run()`/`phasync::go()`.
