@@ -1,7 +1,7 @@
 # phasync/hooked
 
 PHP replacements for blocking global functions, so that code translated by
-[phasync-babel](https://github.com/) (which rewrites calls to mapped global functions into calls
+[phasync/babel](https://github.com/phasync/babel) (which rewrites calls to mapped global functions into calls
 to these) waits cooperatively inside [phasync](https://github.com/phasync/phasync) coroutines,
 without the phasync C extension.
 
@@ -9,6 +9,17 @@ Every replacement lives in namespace `phasync\hooked` and has the exact signatur
 function it replaces. `src/map.php` returns the table phasync-babel reads to do the rewriting.
 One pair, `php_sapi()`/`php_sapi_name()` (see "SAPI name" below), is not a wait at all and so
 does not follow the rules below; everything else is.
+
+## Install
+
+```bash
+composer require phasync/hooked
+```
+
+PHP 8.2 to 8.6, with [phasync](https://github.com/phasync/phasync). hooked is for PHP without
+the phasync extension: where the extension is loaded, the real functions already wait
+cooperatively, and hooked is not needed (see phasync's README for how the extension gets loaded;
+`php --ri phasync` tells whether it is).
 
 ## Rules every replacement follows
 
