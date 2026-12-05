@@ -5,7 +5,7 @@
     "license": "MIT",
     "require": {
         "php": ">=8.1",
-        "phasync/phasync": "^2.0.4"
+        "phasync/phasync": "^2.0.5"
     },
     "require-dev": {
         "pestphp/pest": "^3.0"

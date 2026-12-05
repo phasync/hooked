@@ -362,33 +362,6 @@ function sessionValidKey(string $id): bool
 }
 
 /**
- * Keeps `$_SESSION` -- a plain global, unlike `$_GET`/`$_POST`/`$_COOKIE`/`$_FILES` (those are
- * already per-`\Scope`, built into `\Scope` itself, confirmed in its own source) -- a request's
- * own: a `phasync::onScopeChange()` hook (the mechanism `swerve-modes`' README documents for
- * exactly this, "per-request process state, for framework authors") saves the leaving scope's
- * live `$_SESSION` into a `WeakMap` slot and loads the entering scope's. Installed once, lazily,
- * on the first `session_start()` call (an application that never touches sessions pays nothing);
- * stays registered "for the life of the event loop", which -- confirmed empirically against how
- * Swerve itself nests `phasync::run()` per request inside one long-lived connection coroutine --
- * is the life of the worker process, not of one request's `run()`.
- */
-function ensureSessionScopeSwapInstalled(): void
-{
-    static $installed = false;
-    if ($installed) {
-        return;
-    }
-    $installed = true;
-    $table = new \WeakMap();
-    \phasync::onScopeChange(static function (\Scope $new, ?\Scope $old) use ($table): void {
-        if (null !== $old) {
-            $table[$old] = $_SESSION ?? [];
-        }
-        $_SESSION = $table[$new] ?? [];
-    });
-}
-
-/**
  * This request's session options: `session_start()`'s own `$options` argument, over whatever
  * `$existing` already holds -- `session_save_path()`/`session_name()`/`session_cache_limiter()`/
  * `session_cache_expire()`/`session_module_name()`/`session_set_cookie_params()` called *before*

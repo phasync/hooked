@@ -10,8 +10,8 @@ namespace phasync\hooked;
  *
  * Outside a request: every one calls the native function, unchanged. Inside one
  * ({@see \phasync\hooked\sapi()}): they read and write {@see RequestState::$session} and
- * `$_SESSION` (made a request's own, like `$_GET` etc., by
- * {@see ensureSessionScopeSwapInstalled()}) -- never the engine's own session module, which is
+ * `$_SESSION` (a request's own, like `$_GET` etc.: fiber-interop/scope keeps it per scope while
+ * no native session is active) -- never the engine's own session module, which is
  * process-global (one `PS(id)`/`PS(session_status)` for the whole worker, confirmed in
  * `ext/session/php_session.h`), not per-`\Scope`: two concurrent `sapi()` calls each genuinely
  * starting their own native session would corrupt each other's. `session_encode()`/
@@ -42,7 +42,6 @@ function session_start(array $options = []): bool
 
         return false;
     }
-    ensureSessionScopeSwapInstalled();
     $resolved = resolveSessionOptions($session->options, $options);
     $session->options = $resolved;
     $session->name = $resolved['name'];
