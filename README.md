@@ -10,6 +10,23 @@ function it replaces. `src/map.php` returns the table phasync-babel reads to do 
 One pair, `php_sapi()`/`php_sapi_name()` (see "SAPI name" below), is not a wait at all and so
 does not follow the rules below; everything else is.
 
+```php
+<?php
+require __DIR__ . '/vendor/autoload.php';
+
+use function phasync\hooked\sleep;
+
+$start = microtime(true);
+phasync::run(function () {
+    phasync::go(fn () => sleep(1));   // two sleeps of a second each, side by side
+    phasync::go(fn () => sleep(1));
+});
+printf("%.1f seconds\n", microtime(true) - $start); // 1.0, where \sleep() takes 2.0
+```
+
+Code you write yourself calls them like this; code you did not write gets them through
+phasync/babel's rewriting.
+
 ## Install
 
 ```bash
