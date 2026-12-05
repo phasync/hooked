@@ -18,6 +18,11 @@ if (\extension_loaded('phasync')) {
 require __DIR__ . '/SapiDouble.php';
 require __DIR__ . '/fixtures/helpers.php';
 
+// When the test run ends abruptly (killed, timed out), the reaper kills the php -S servers still
+// listed: its stdin is a pipe only this process holds, so it sees EOF when this process exits.
+$GLOBALS['hooked_reaper_list'] = (string) \tempnam(\sys_get_temp_dir(), 'hooked-test-groups-');
+$GLOBALS['hooked_reaper'] = \proc_open(['setsid', \PHP_BINARY, __DIR__ . '/fixtures/reaper.php', $GLOBALS['hooked_reaper_list']], [0 => ['pipe', 'r']], $GLOBALS['hooked_reaper_pipes']);
+
 /*
 |--------------------------------------------------------------------------
 | Install sapi()'s one real output handler before PHPUnit/Pest's own

@@ -53,7 +53,8 @@ test('inside a coroutine, still matches the native function (never blocks)', fun
 });
 
 test('a pipe, never explicitly timed out, has no native timeout concept: streamTimeout() is unbounded', function () {
-    $process = \proc_open('cat', [0 => \STDIN, 1 => ['pipe', 'w'], 2 => \STDERR], $pipes);
+    // cat's stdin is a pipe of its own, closed below: with the test run's STDIN, cat outlived the run
+    $process = \proc_open('cat', [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => \STDERR], $pipes);
 
     $previous = \ini_set('default_socket_timeout', '1'); // must not affect a pipe
     try {
@@ -62,6 +63,7 @@ test('a pipe, never explicitly timed out, has no native timeout concept: streamT
         \ini_set('default_socket_timeout', $previous);
     }
 
+    \fclose($pipes[0]);
     \fclose($pipes[1]);
     \proc_close($process);
 });

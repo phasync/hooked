@@ -105,13 +105,15 @@ function native_session_response(string $phpCode): array
     $dir = session_temp_dir();
     \file_put_contents($dir . '/index.php', "<?php\n" . $phpCode);
     $port = 20000 + \random_int(0, 9999);
+    // in a process group of its own, listed for the reaper (tests/Pest.php) until it is stopped
     $process = \proc_open(
-        [\PHP_BINARY, '-S', "127.0.0.1:{$port}", '-t', $dir],
-        [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        ['setsid', \PHP_BINARY, '-S', "127.0.0.1:{$port}", '-t', $dir],
+        [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
         $pipes,
     );
     $status = \proc_get_status($process);
     $pid = $status['pid'];
+    \file_put_contents($GLOBALS['hooked_reaper_list'], "{$pid}\n");
     \set_error_handler(static fn (): bool => true); // the server isn't listening yet on early polls
     try {
         $deadline = \microtime(true) + 3.0;
@@ -137,8 +139,9 @@ function native_session_response(string $phpCode): array
         }
         \fclose($fp);
     } finally {
-        \posix_kill($pid, \SIGTERM);
+        \posix_kill(-$pid, \SIGKILL);
         \proc_close($process);
+        \file_put_contents($GLOBALS['hooked_reaper_list'], '');
     }
     [$head, $body] = \explode("\r\n\r\n", $raw, 2) + [1 => ''];
     $lines = \explode("\r\n", $head);
