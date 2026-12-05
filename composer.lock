@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "765b4c7e89d4ce44f3662b3197eaa89c",
+    "content-hash": "4d6cbf25c35fb2e865b16886442ac4c3",
     "packages": [
         {
             "name": "fiber-interop/scope",
-            "version": "v0.3.0",
+            "version": "v0.6.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/fiber-interop/scope.git",
-                "reference": "74e579e94c2e46e29075550f14fa9b5577e772fe"
+                "reference": "1e6c9fa58b816f03287260e7bfc4e921a8632f67"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/fiber-interop/scope/zipball/74e579e94c2e46e29075550f14fa9b5577e772fe",
-                "reference": "74e579e94c2e46e29075550f14fa9b5577e772fe",
+                "url": "https://api.github.com/repos/fiber-interop/scope/zipball/1e6c9fa58b816f03287260e7bfc4e921a8632f67",
+                "reference": "1e6c9fa58b816f03287260e7bfc4e921a8632f67",
                 "shasum": ""
             },
             "require": {
@@ -32,7 +32,7 @@
             "type": "library",
             "extra": {
                 "branch-alias": {
-                    "dev-main": "0.3.x-dev"
+                    "dev-main": "0.6.x-dev"
                 }
             },
             "autoload": {
@@ -60,26 +60,26 @@
             ],
             "support": {
                 "issues": "https://github.com/fiber-interop/scope/issues",
-                "source": "https://github.com/fiber-interop/scope/tree/v0.3.0"
+                "source": "https://github.com/fiber-interop/scope/tree/v0.6.1"
             },
-            "time": "2026-10-19T11:28:48+00:00"
+            "time": "2026-11-16T07:12:55+00:00"
         },
         {
             "name": "phasync/phasync",
-            "version": "2.0.4",
+            "version": "2.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/phasync/phasync.git",
-                "reference": "27d79c5a37c3a40f0a487fd5cda06b0c126a2120"
+                "reference": "2628eb32667a0f982d564c81123dabae54dad06c"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/phasync/phasync/zipball/27d79c5a37c3a40f0a487fd5cda06b0c126a2120",
-                "reference": "27d79c5a37c3a40f0a487fd5cda06b0c126a2120",
+                "url": "https://api.github.com/repos/phasync/phasync/zipball/2628eb32667a0f982d564c81123dabae54dad06c",
+                "reference": "2628eb32667a0f982d564c81123dabae54dad06c",
                 "shasum": ""
             },
             "require": {
-                "fiber-interop/scope": "^0.3",
+                "fiber-interop/scope": "^0.6",
                 "php": "^8.2",
                 "psr/http-factory": "^1.0",
                 "psr/http-message": "^1.0 || ^2.0",
@@ -88,10 +88,16 @@
             "provide": {
                 "psr/http-factory-implementation": "1.1"
             },
+            "replace": {
+                "phasync/fiber-interop-facade": "^1.0"
+            },
             "require-dev": {
                 "friendsofphp/php-cs-fixer": "^3.58",
                 "pestphp/pest": "^2.34 || ^3.0",
                 "php-http/psr7-integration-tests": "^1.5"
+            },
+            "suggest": {
+                "ext-phasync": "The event-loop extension (pie install phasync/ext-phasync): non-blocking file, process and stream functions, preemption"
             },
             "bin": [
                 "bin/phasync"
@@ -131,9 +137,9 @@
             "description": "phasync asyncio library for PHP, providing seamless and efficient coroutines via PHP fibers",
             "support": {
                 "issues": "https://github.com/phasync/phasync/issues",
-                "source": "https://github.com/phasync/phasync/tree/2.0.4"
+                "source": "https://github.com/phasync/phasync/tree/2.1.0"
             },
-            "time": "2026-10-20T07:35:39+00:00"
+            "time": "2026-11-29T14:31:27+00:00"
         },
         {
             "name": "psr/http-factory",

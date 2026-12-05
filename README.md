@@ -179,13 +179,9 @@ a request with none); outside a request, the router is a pure passthrough.
 `session_start()` and the rest of the `session_*` family are a request's own, matching
 ext-swerve's `sapi()`: "A request's session is written and closed the way RSHUTDOWN would when
 it returns or throws; two requests on the same session id serialise on the files handler's lock
-cooperatively instead of blocking the worker." `$_SESSION` -- a plain global, unlike `$_GET`/
-`$_POST`/`$_COOKIE`/`$_FILES`, which `\Scope` itself already isolates (confirmed in its own
-source) -- is made a request's own the same way `swerve-modes`' README documents for exactly this
-("per-request process state, for framework authors"): a `phasync::onScopeChange()` hook
-(`ensureSessionScopeSwapInstalled()`, installed lazily on the first `session_start()`) saves the
-leaving scope's `$_SESSION` into a `WeakMap` slot and loads the entering scope's, for every scope
-in the process (including the worker's own root one) once installed at all.
+cooperatively instead of blocking the worker." `$_SESSION` is a request's own because `\Scope` keeps it per scope, as it does `$_GET`/`$_POST`/
+`$_COOKIE`/`$_FILES`: the fiber-interop/scope polyfill swaps it between scopes while no native
+session is active, which under hooked is always.
 
 Unlike `sapi()`'s own output router, nothing here is ever left globally active outside a request:
 native `session_encode()`/`session_decode()` need an *active* native session to work at all

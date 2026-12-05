@@ -23,3 +23,7 @@ jobs:
       # composer.lock is resolved on PHP 8.4+ (symfony 8): resolve per PHP version
       - run: composer update --no-interaction --no-progress
       - run: vendor/bin/pest --colors=never
+      - name: No process a test started is left running
+        run: |
+          sleep 1
+          if pgrep -af 'tests/fixtures/reaper\.php| -S 127\.0\.0\.1:' || pgrep -x cat; then exit 1; fi
