@@ -16,7 +16,7 @@ does not follow the rules below; everything else is.
 composer require phasync/hooked
 ```
 
-PHP 8.2 to 8.6, with [phasync](https://github.com/phasync/phasync). hooked is for PHP without
+PHP 8.3 to 8.6, with [phasync](https://github.com/phasync/phasync). hooked is for PHP without
 the phasync extension: where the extension is loaded, the real functions already wait
 cooperatively, and hooked is not needed (see phasync's README for how the extension gets loaded;
 `php --ri phasync` tells whether it is).

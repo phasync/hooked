@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "4d6cbf25c35fb2e865b16886442ac4c3",
+    "content-hash": "d7e5030e105cb1c0dfa47816d976eae8",
     "packages": [
         {
             "name": "fiber-interop/scope",
@@ -4266,7 +4266,7 @@
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {
-        "php": ">=8.1"
+        "php": ">=8.3"
     },
     "platform-dev": {},
     "plugin-api-version": "2.9.0"

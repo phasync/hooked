@@ -6,6 +6,7 @@
  * included, run meanwhile); C runs and finishes entirely while A still holds its lock.
  */
 
+\ini_set('session.use_strict_mode', '0'); // on by default from PHP 8.6: it would refuse the ids below
 $dir = \sys_get_temp_dir() . '/phasync_hooked_session_scn_' . \bin2hex(\random_bytes(6));
 \mkdir($dir);
 
