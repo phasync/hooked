@@ -96,6 +96,7 @@ test('interop: a session file written by native PHP is read correctly by this pa
     $data = \serialize(['a' => 1, 'b' => [1, 2, 3], 'c' => 'pipe|char', 'nested' => ['x' => ['y' => 'z']]]);
     nativeRunCli(<<<PHP
         ini_set('session.serialize_handler', '{$format}');
+        ini_set('session.use_strict_mode', '0'); // on by default from PHP 8.6: it would refuse the id below
         session_save_path('{$dir}');
         session_id('nativewrote00000000000000000001');
         session_start(['use_cookies' => 0]);
@@ -329,18 +330,22 @@ test('a custom SessionHandlerInterface is called exactly like PHP calls one', fu
 });
 
 test("session cookie headers match native PHP's own, byte for byte", function () {
+    // strict mode (on by default from PHP 8.6) would replace the unknown id on both sides
     $native = native_session_response(<<<'PHP'
+        ini_set('session.use_strict_mode', '0');
         session_save_path(sys_get_temp_dir());
         session_id('cookiecomparetest00000000000001');
         session_set_cookie_params(['lifetime' => 3600, 'path' => '/app', 'domain' => 'example.com', 'secure' => true, 'httponly' => true, 'samesite' => 'Lax']);
         session_start();
         PHP);
 
+    $strict = \ini_set('session.use_strict_mode', '0');
     $run = run_session(function () {
         \phasync\hooked\session_id('cookiecomparetest00000000000001');
         \phasync\hooked\session_set_cookie_params(['lifetime' => 3600, 'path' => '/app', 'domain' => 'example.com', 'secure' => true, 'httponly' => true, 'samesite' => 'Lax']);
         \phasync\hooked\session_start();
     });
+    \ini_set('session.use_strict_mode', (string) $strict);
 
     $nativeCookie = \array_values(\array_filter($native['headers'], static fn ($h) => \str_starts_with($h, 'Set-Cookie:')))[0];
     $oursCookie = $run['sapi']->headersSent[0][2][0];
@@ -350,6 +355,20 @@ test("session cookie headers match native PHP's own, byte for byte", function ()
     expect($mask($oursCookie))->toBe($mask($nativeCookie));
 
     @\unlink(\sys_get_temp_dir() . '/sess_cookiecomparetest00000000000001');
+});
+
+test('strict mode refuses an unknown id given to session_id(), as native PHP does', function () {
+    // hooked only checked ids from the cookie; PHP 8.6 turns strict mode on by default
+    $strict = \ini_set('session.use_strict_mode', '1');
+    $run = run_session(function () {
+        \phasync\hooked\session_id('strictunknown000000000000000001');
+        \phasync\hooked\session_start();
+
+        return \phasync\hooked\session_id();
+    });
+    \ini_set('session.use_strict_mode', (string) $strict);
+
+    expect($run['result'])->not->toBe('strictunknown000000000000000001')->toMatch('/^[0-9a-v]{26,}$/i');
 });
 
 test("the cache limiter headers match native PHP's own, byte for byte, for every limiter", function (string $limiter) {

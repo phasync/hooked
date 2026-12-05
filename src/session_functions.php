@@ -50,19 +50,18 @@ function session_start(array $options = []): bool
     $session->backend ??= new FilesSessionBackend();
 
     $id = $session->id;
-    $fromClient = false;
     if ('' === $id && $resolved['use_cookies'] && isset($_COOKIE[$session->name])) {
         $id = (string) $_COOKIE[$session->name];
-        $fromClient = '' !== $id;
     }
-    if ('' === $id || !sessionValidKey($id)) {
+    $haveId = '' !== $id && sessionValidKey($id);
+    if (!$haveId) {
         $id = $session->backend->createId();
-        $fromClient = false;
     }
 
     $session->backend->open($resolved['save_path'], $session->name);
 
-    if ($fromClient && $resolved['use_strict_mode'] && !$session->backend->validateId($id)) {
+    // as ext/session: strict mode refuses an unknown id whether it came from the client or session_id()
+    if ($haveId && $resolved['use_strict_mode'] && !$session->backend->validateId($id)) {
         $id = $session->backend->createId();
     }
 
