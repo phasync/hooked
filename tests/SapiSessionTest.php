@@ -298,6 +298,14 @@ test('a custom SessionHandlerInterface is called exactly like PHP calls one', fu
             return true;
         }
 
+        // PHP 8.6 warns about a handler without it (required from 9.0); with the id set, it is never called
+        public function create_sid(): string
+        {
+            $this->calls[] = 'create_sid()';
+
+            return 'unused';
+        }
+
         public function gc($max): int
         {
             $this->calls[] = 'gc()';
@@ -354,7 +362,7 @@ test("session cookie headers match native PHP's own, byte for byte", function ()
     $mask = static fn (string $s): string => \preg_replace('/expires=[^;]+/', 'expires=X', $s);
     expect($mask($oursCookie))->toBe($mask($nativeCookie));
 
-    @\unlink(\sys_get_temp_dir() . '/sess_cookiecomparetest00000000000001');
+    \is_file($f = \sys_get_temp_dir() . '/sess_cookiecomparetest00000000000001') && \unlink($f);
 });
 
 test('strict mode refuses an unknown id given to session_id(), as native PHP does', function () {
@@ -392,7 +400,7 @@ test("the cache limiter headers match native PHP's own, byte for byte, for every
 
     expect($mask($strip($run['sapi']->headersSent[0][2])))->toBe($mask($strip($native['headers'])));
 
-    @\unlink(\sys_get_temp_dir() . '/sess_cachelimitertest0000000000000001');
+    \is_file($f = \sys_get_temp_dir() . '/sess_cachelimitertest0000000000000001') && \unlink($f);
 })->with(['nocache', 'private', 'private_no_expire', 'public']);
 
 test('outside a request, every session_* function is native and untouched', function () {
