@@ -298,12 +298,22 @@ test('a custom SessionHandlerInterface is called exactly like PHP calls one', fu
             return true;
         }
 
-        // PHP 8.6 warns about a handler without it (required from 9.0); with the id set, it is never called
+        // PHP 8.6 warns about a handler without these three (required from 9.0); this test never needs them
         public function create_sid(): string
         {
             $this->calls[] = 'create_sid()';
 
             return 'unused';
+        }
+
+        public function validateId($id): bool
+        {
+            return true;
+        }
+
+        public function updateTimestamp($id, $data): bool
+        {
+            return true;
         }
 
         public function gc($max): int
