@@ -1,6 +1,13 @@
 {
     "name": "phasync/hooked",
-    "description": "Cooperative blocking PHP function replacements for phasync",
+    "description": "Cooperative userland replacements for PHP's blocking functions (sleep, streams, processes, sessions) for phasync coroutines, where ext-phasync cannot be loaded; the target of phasync/babel.",
+    "keywords": ["async", "coroutines", "fibers", "non-blocking", "phasync", "sessions"],
+    "homepage": "https://phasync.github.io/hooked/",
+    "support": {
+        "issues": "https://github.com/phasync/hooked/issues",
+        "source": "https://github.com/phasync/hooked",
+        "docs": "https://phasync.github.io/hooked/"
+    },
     "type": "library",
     "license": "MIT",
     "require": {
