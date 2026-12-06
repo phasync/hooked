@@ -25,7 +25,12 @@ phasync::run(function () {
     phasync::go(fn () => sleep(1));   // two sleeps of a second each, side by side
     phasync::go(fn () => sleep(1));
 });
-printf("%.1f seconds\n", microtime(true) - $start); // 1.0, where \sleep() takes 2.0
+printf("%.1f seconds\n", microtime(true) - $start); // \sleep() would take 2.0
+```
+
+<!-- output -->
+```
+1.0 seconds
 ```
 
 Code you write yourself calls them like this; code you did not write gets them through
